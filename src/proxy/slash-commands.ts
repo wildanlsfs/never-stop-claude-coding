@@ -5,10 +5,12 @@ import { Logger } from '../utils/logger.js';
 
 export class SlashCommandHandler {
   private sessionModels: Map<string, string>;
+  private sessionAccounts: Map<string, string>;
   private lastFetchedModels = new Map<string, string[]>();
 
-  constructor(sessionModels: Map<string, string>) {
+  constructor(sessionModels: Map<string, string>, sessionAccounts: Map<string, string> = new Map()) {
     this.sessionModels = sessionModels;
+    this.sessionAccounts = sessionAccounts;
   }
 
   public extractCommandArg(lastUserMsg: any, commandName: string): string | null {
@@ -188,9 +190,10 @@ export class SlashCommandHandler {
     return cleaned.length > 0 ? cleaned : messages;
   }
 
-  public executeProxyAccount(arg: string, plainText = false): string {
+  public executeProxyAccount(arg: string, plainText = false, sessionId = 'default'): string {
     const format = (s: string) => (plainText ? this.stripMarkdown(s) : s);
     const store = AccountManager.loadStore();
+    const sessionActive = AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount;
 
     if (!arg) {
       if (store.accounts.length === 0) {
@@ -201,7 +204,7 @@ export class SlashCommandHandler {
 
       const now = Date.now();
       const lines = store.accounts.map((acc, idx) => {
-        const activeTag = acc.name === store.activeAccount ? ' *(active)*' : '';
+        const activeTag = acc.name === sessionActive ? ' *(active)*' : '';
         const cooldownTag = acc.cooldownUntil && acc.cooldownUntil > now
           ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
           : '';
@@ -209,7 +212,7 @@ export class SlashCommandHandler {
       });
 
       return format(
-        `**nscc Claude Accounts**\n\n${lines.join('\n')}\n\nSwitch account mid-session with:\n\`/proxy-account <number>\` or \`/proxy-account <name>\``
+        `**nscc Claude Accounts**\n\n${lines.join('\n')}\n\nSwitch account for **this session only** with:\n\`/proxy-account <number>\` or \`/proxy-account <name>\``
       );
     }
 
@@ -225,20 +228,64 @@ export class SlashCommandHandler {
     }
 
     try {
-      const switched = AccountManager.useAccount(targetName);
-      Logger.log(`🎯 [/proxy-account] Switched active Claude account to: ${switched.name}`);
+      const perSession = sessionId !== 'default';
+      const switched = AccountManager.useAccount(targetName, !perSession);
+      if (perSession) this.sessionAccounts.set(sessionId, switched.name);
+      Logger.log(`🎯 [/proxy-account] ${perSession ? `Session ${sessionId}` : 'Default'} switched Claude account to: ${switched.name}`);
       return format(
-        `Switched active Claude account to \`${switched.name}\` — next message will use it without exiting this session.`
+        perSession
+          ? `Switched **this session** to Claude account \`${switched.name}\` (other sessions unchanged) — next message will use it.`
+          : `Switched active Claude account to \`${switched.name}\` — next message will use it.`
       );
     } catch (err: any) {
       return format(`❌ ${err.message}`);
     }
   }
 
-  public handleProxyAccount(req: Request, res: Response, arg: string): void {
+  public listProxyAccounts(sessionId = 'default'): { items: Array<{ id: string; label: string; active: boolean }>; empty?: string } {
+    const store = AccountManager.loadStore();
+    if (store.accounts.length === 0) {
+      return {
+        items: [],
+        empty:
+          'No Claude accounts registered in nscc yet. Add one in another terminal: nscc account add <name>',
+      };
+    }
+    const now = Date.now();
+    const sessionActive = AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount;
+    return {
+      items: store.accounts.map((acc) => {
+        const cooling = acc.cooldownUntil && acc.cooldownUntil > now
+          ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
+          : '';
+        return { id: acc.name, label: `${acc.name}${cooling}`, active: acc.name === sessionActive };
+      }),
+    };
+  }
+
+  public async listProxyModels(
+    sessionId: string,
+    activeFallbackModel: string,
+    config: ReturnType<typeof ConfigManager.loadConfig>
+  ): Promise<{ items: Array<{ id: string; label: string; active: boolean }>; empty?: string }> {
+    const isLocalEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(config.fallback.baseUrl.trim());
+    const effectiveApiKey = config.fallback.apiKey || (isLocalEndpoint ? '9router-local' : '');
+    try {
+      const models = await this.fetchProviderModels(config.fallback.baseUrl, effectiveApiKey);
+      this.lastFetchedModels.set(sessionId, models);
+      if (models.length === 0) {
+        return { items: [], empty: `No models returned by ${config.fallback.provider}. Set one with /proxy-model <model_id>.` };
+      }
+      return { items: models.map((id) => ({ id, label: id, active: id === activeFallbackModel })) };
+    } catch (err: any) {
+      return { items: [], empty: `Failed to fetch models: ${err.message}. Set one with /proxy-model <model_id>.` };
+    }
+  }
+
+  public handleProxyAccount(req: Request, res: Response, arg: string, sessionId = 'default'): void {
     const isStream = Boolean(req.body.stream);
     const requestModel = req.body.model || 'claude-3-5-sonnet-20241022';
-    const text = this.executeProxyAccount(arg, false);
+    const text = this.executeProxyAccount(arg, false, sessionId);
     this.sendSyntheticAnthropicReply(res, requestModel, text, isStream);
   }
 

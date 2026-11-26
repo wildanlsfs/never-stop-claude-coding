@@ -69,6 +69,95 @@ async function ensureProxyRunning(port: number): Promise<void> {
   }
 }
 
+// Hooks module for the native Claude Code plugin. Without args each command opens Claude Code's own
+// AskUserQuestion dialog ($.ui.ask) as a picker; with args it switches directly. The dialog allows
+// 2-4 options, so longer lists are paged (3 items + "More"). No backticks or template literals here.
+const PLUGIN_REGISTER_JS = String.raw`const PAGE = 3;
+
+async function call($, command, extra) {
+  const baseUrl = ((await $.env.get("ANTHROPIC_BASE_URL")) || "http://localhost:3456").replace(/\/+$/, "");
+  const res = await $.http.fetch(baseUrl + "/nscc/command", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ command: command }, extra)),
+  });
+  return JSON.parse(res.text);
+}
+
+async function pick($, title, header, items) {
+  const tag = (i) => i.label + (i.active ? " (active)" : "");
+  const paged = items.length > 4;
+  const size = paged ? PAGE : items.length;
+  const pages = Math.ceil(items.length / size);
+  let page = 0;
+  for (;;) {
+    const labels = items.slice(page * size, page * size + size).map(tag);
+    if (paged) labels.push("More > (" + (page + 1) + "/" + pages + ")");
+    else if (labels.length < 2) labels.push("Cancel");
+    const q = title + (paged ? " (page " + (page + 1) + "/" + pages + ")" : "");
+    const answer = String(await $.ui.ask(q, { options: labels, header: header })).trim();
+    if (answer === "Cancel") return null;
+    if (paged && answer === labels[labels.length - 1]) { page = (page + 1) % pages; continue; }
+    const hit = items.find((i) => tag(i) === answer);
+    return hit ? hit.id : answer;
+  }
+}
+
+async function runCommand($, e, command, title, header) {
+  {
+    try {
+      const direct = String(e.args || "").trim();
+      if (direct) {
+        const r = await call($, command, { args: direct });
+        return { text: r.text || r.error || "No response from nscc proxy." };
+      }
+      const list = await call($, command, { list: true });
+      if (!list.items || list.items.length === 0) return { text: list.empty || list.error || "Nothing to choose from." };
+      let chosen;
+      try {
+        chosen = await pick($, title, header, list.items);
+      } catch (err) {
+        return { text: "Cancelled." };
+      }
+      if (!chosen) return { text: "Cancelled." };
+      const r = await call($, command, { args: chosen });
+      return { text: r.text || r.error || "No response from nscc proxy." };
+    } catch (err) {
+      return { text: "Failed to contact nscc proxy: " + (err && err.message ? err.message : String(err)) };
+    }
+  }
+}
+
+async function runProxyModel($, e) {
+  return runCommand($, e, "proxy-model", "Switch proxy model for this session?", "Model");
+}
+
+async function runProxyAccount($, e) {
+  return runCommand($, e, "proxy-account", "Switch active Claude account?", "Account");
+}
+
+export function register(on) {
+  on("session.start", async ($, e, next) => {
+    await $.command.register({
+      name: "proxy-model",
+      description: "Pick the nscc proxy fallback model for this session",
+      argumentHint: "[model_id_or_number]",
+      immediate: true,
+    });
+    await $.command.register({
+      name: "proxy-account",
+      description: "Pick the active Claude account in nscc without exiting",
+      argumentHint: "[account_name_or_number]",
+      immediate: true,
+    });
+    return next(e);
+  });
+
+  on("command.run", { command: "proxy-model" }, runProxyModel);
+  on("command.run", { command: "proxy-account" }, runProxyAccount);
+}
+`;
+
 export function ensureClaudeSlashCommands(): void {
   try {
     // 1. Remove legacy markdown prompt commands in ~/.claude/commands/ so they do not shadow
@@ -115,56 +204,7 @@ export function ensureClaudeSlashCommands(): void {
       },
       {
         filePath: path.join(hooksDir, 'register.js'),
-        content: [
-          'export function register(on) {',
-          '  on("session.start", async ($, e, next) => {',
-          '    await $.command.register({',
-          '      name: "proxy-model",',
-          '      description: "List or switch the active nscc proxy fallback model for this session",',
-          '      argumentHint: "[model_id_or_number]",',
-          '      immediate: true,',
-          '    });',
-          '    await $.command.register({',
-          '      name: "proxy-account",',
-          '      description: "List or switch the active Claude account in nscc without exiting",',
-          '      argumentHint: "[account_name_or_number]",',
-          '      immediate: true,',
-          '    });',
-          '    return next(e);',
-          '  });',
-          '',
-          '  on("command.run", { command: "proxy-model" }, async ($, e) => {',
-          '    try {',
-          '      const baseUrl = ((await $.env.get("ANTHROPIC_BASE_URL")) || "http://localhost:3456").replace(/\\/+$/, "");',
-          '      const res = await $.http.fetch(baseUrl + "/nscc/command", {',
-          '        method: "POST",',
-          '        headers: { "Content-Type": "application/json" },',
-          '        body: JSON.stringify({ command: "proxy-model", args: e.args }),',
-          '      });',
-          '      const data = JSON.parse(res.text);',
-          '      return { text: data.text || data.error || "No response from nscc proxy." };',
-          '    } catch (err) {',
-          '      return { text: "Failed to contact nscc proxy: " + (err && err.message ? err.message : String(err)) };',
-          '    }',
-          '  });',
-          '',
-          '  on("command.run", { command: "proxy-account" }, async ($, e) => {',
-          '    try {',
-          '      const baseUrl = ((await $.env.get("ANTHROPIC_BASE_URL")) || "http://localhost:3456").replace(/\\/+$/, "");',
-          '      const res = await $.http.fetch(baseUrl + "/nscc/command", {',
-          '        method: "POST",',
-          '        headers: { "Content-Type": "application/json" },',
-          '        body: JSON.stringify({ command: "proxy-account", args: e.args }),',
-          '      });',
-          '      const data = JSON.parse(res.text);',
-          '      return { text: data.text || data.error || "No response from nscc proxy." };',
-          '    } catch (err) {',
-          '      return { text: "Failed to contact nscc proxy: " + (err && err.message ? err.message : String(err)) };',
-          '    }',
-          '  });',
-          '}',
-          '',
-        ].join('\n'),
+        content: PLUGIN_REGISTER_JS,
       },
     ];
 
@@ -555,7 +595,7 @@ accountCmd
 
 accountCmd
   .command('use <name>')
-  .description('Manually switch the active Claude account')
+  .description('Set the default Claude account for new sessions (use /proxy-account to switch one session)')
   .action((name: string) => {
     try {
       const acc = AccountManager.useAccount(name);

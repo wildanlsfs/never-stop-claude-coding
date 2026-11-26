@@ -85,16 +85,29 @@ export class AccountManager {
     return store;
   }
 
-  public static useAccount(name: string): ClaudeAccount {
+  /**
+   * Selects an account (clearing its cooldown). With `setGlobalDefault` (default) it also becomes the
+   * default account for new/unpinned sessions; pass false to pick it for a single session only.
+   */
+  public static useAccount(name: string, setGlobalDefault = true): ClaudeAccount {
     const store = this.loadStore();
     const target = store.accounts.find((a) => a.name === name);
     if (!target) {
       throw new Error(`Account "${name}" not found.`);
     }
     target.cooldownUntil = undefined;
-    store.activeAccount = target.name;
+    if (setGlobalDefault) store.activeAccount = target.name;
     this.saveStore(store);
     return target;
+  }
+
+  /** The account a session should use: its own pick if still available, otherwise the global default. */
+  public static resolveForSession(sessionAccount?: string, now = Date.now()): ClaudeAccount | undefined {
+    if (sessionAccount) {
+      const pinned = this.loadStore().accounts.find((a) => a.name === sessionAccount);
+      if (pinned && (!pinned.cooldownUntil || pinned.cooldownUntil <= now)) return pinned;
+    }
+    return this.getActiveAccount(now);
   }
 
   public static getActiveAccount(now = Date.now()): ClaudeAccount | undefined {
@@ -123,7 +136,8 @@ export class AccountManager {
   public static markRateLimitedAndRotate(
     currentName: string,
     retryAfterHeader?: string | null,
-    now = Date.now()
+    now = Date.now(),
+    setGlobalDefault = true
   ): ClaudeAccount | null {
     const store = this.loadStore();
     const currentIdx = store.accounts.findIndex((a) => a.name === currentName);
@@ -143,7 +157,7 @@ export class AccountManager {
     for (let offset = 1; offset < total; offset++) {
       const candidate = store.accounts[(currentIdx + offset) % total];
       if (!candidate.cooldownUntil || candidate.cooldownUntil <= now) {
-        store.activeAccount = candidate.name;
+        if (setGlobalDefault) store.activeAccount = candidate.name;
         this.saveStore(store);
         return candidate;
       }

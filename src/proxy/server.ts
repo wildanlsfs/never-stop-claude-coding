@@ -24,7 +24,8 @@ export class ProxyServer {
   private server: http.Server | null = null;
   private sessionModels = new Map<string, string>();
   private lastClientModels = new Map<string, string>();
-  private slashCommands = new SlashCommandHandler(this.sessionModels);
+  private sessionAccounts = new Map<string, string>();
+  private slashCommands = new SlashCommandHandler(this.sessionModels, this.sessionAccounts);
 
   constructor() {
     this.app.use(express.json({ limit: '50mb' }));
@@ -80,13 +81,24 @@ export class ProxyServer {
       const command = String(req.body?.command || '').trim();
       const args = String(req.body?.args || '').trim();
 
+      if (req.body?.list === true) {
+        if (command === 'proxy-model') {
+          res.json(await this.slashCommands.listProxyModels(sessionId, activeFallbackModel, config));
+          return;
+        }
+        if (command === 'proxy-account') {
+          res.json(this.slashCommands.listProxyAccounts(sessionId));
+          return;
+        }
+      }
+
       if (command === 'proxy-model') {
         const text = await this.slashCommands.executeProxyModel(args, sessionId, activeFallbackModel, config, true);
         res.json({ text });
         return;
       }
       if (command === 'proxy-account') {
-        const text = this.slashCommands.executeProxyAccount(args, true);
+        const text = this.slashCommands.executeProxyAccount(args, true, sessionId);
         res.json({ text });
         return;
       }
@@ -152,7 +164,7 @@ export class ProxyServer {
 
       const proxyAccountArg = this.slashCommands.extractCommandArg(lastUserMsg, 'proxy-account');
       if (proxyAccountArg !== null) {
-        this.slashCommands.handleProxyAccount(req, res, proxyAccountArg);
+        this.slashCommands.handleProxyAccount(req, res, proxyAccountArg, sessionId);
         return;
       }
 
@@ -168,7 +180,7 @@ export class ProxyServer {
       if (!isForceFallback) {
         // 1. Try Primary Upstream (Anthropic Direct API, with auto account rotation on rate limit / auth expiry)
         try {
-          let currentAccount = AccountManager.getActiveAccount();
+          let currentAccount = AccountManager.resolveForSession(this.sessionAccounts.get(sessionId));
           let upstreamResponse = await this.forwardToAnthropic(req, currentAccount?.token);
 
           if (upstreamResponse.ok) {
@@ -208,13 +220,16 @@ export class ProxyServer {
             while (currentAccount) {
               const nextAccount = AccountManager.markRateLimitedAndRotate(
                 currentAccount.name,
-                upstreamResponse.headers.get('retry-after')
+                upstreamResponse.headers.get('retry-after'),
+                Date.now(),
+                sessionId === 'default'
               );
               if (!nextAccount) {
                 Logger.log('⚠️ All configured Claude accounts are unavailable — falling back to fallback provider');
                 break;
               }
 
+              if (sessionId !== 'default') this.sessionAccounts.set(sessionId, nextAccount.name);
               Logger.log(`🔄 Auto-switching Claude account "${currentAccount.name}" -> "${nextAccount.name}" without exiting session...`);
               Logger.notify('nscc Account Switch', `Switched to Claude account: ${nextAccount.name}`);
 

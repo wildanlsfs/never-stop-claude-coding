@@ -6,6 +6,7 @@ import path from 'node:path';
 import { AccountManager } from '../src/accounts/manager.js';
 import { ConfigManager } from '../src/config/manager.js';
 import { ProxyServer } from '../src/proxy/server.js';
+import { SlashCommandHandler } from '../src/proxy/slash-commands.js';
 
 describe('AccountManager & Mid-Session Auto-Switch', () => {
   let tmpDir: string;
@@ -176,7 +177,8 @@ describe('AccountManager & Mid-Session Auto-Switch', () => {
     expect(resSwitch.status).toBe(200);
     const switchJson: any = await resSwitch.json();
     expect(switchJson.content[0].text).toContain('primary');
-    expect(AccountManager.getActiveAccount()?.name).toBe('primary');
+    // Per-session: global default is untouched, only session test1 is pinned to primary
+    expect(AccountManager.getActiveAccount()?.name).toBe('backup');
 
     // Also verify native local command endpoint POST /s/:sessionId/nscc/command for proxy-account
     const localSwitch = await fetch(`http://127.0.0.1:${proxyPort}/s/test1/nscc/command`, {
@@ -186,7 +188,7 @@ describe('AccountManager & Mid-Session Auto-Switch', () => {
     });
     expect(localSwitch.status).toBe(200);
     const localSwitchJson: any = await localSwitch.json();
-    expect(localSwitchJson.text).toContain('Switched active Claude account to backup');
+    expect(localSwitchJson.text).toContain('Switched this session to Claude account backup');
     expect(AccountManager.getActiveAccount()?.name).toBe('backup');
   });
 
@@ -208,5 +210,26 @@ describe('AccountManager & Mid-Session Auto-Switch', () => {
     const body: any = await res.json();
     expect(body.content[0].text).toBe('Fallback 9Router reply');
     expect(ConfigManager.loadConfig().fallback.forceFallback).toBe(false);
+  });
+
+  it('keeps account choice per session without touching the global default', () => {
+    AccountManager.saveStore({ activeAccount: 'a', accounts: [
+      { name: 'a', token: 'ta', addedAt: '' },
+      { name: 'b', token: 'tb', addedAt: '' },
+    ] });
+    const sessionAccounts = new Map<string, string>();
+    const handler = new SlashCommandHandler(new Map(), sessionAccounts);
+
+    handler.executeProxyAccount('b', true, 'sess-1');
+    expect(sessionAccounts.get('sess-1')).toBe('b');
+    expect(AccountManager.loadStore().activeAccount).toBe('a');
+    expect(AccountManager.resolveForSession('b')?.name).toBe('b');
+    expect(AccountManager.resolveForSession(undefined)?.name).toBe('a');
+    expect(handler.listProxyAccounts('sess-1').items.find((i) => i.active)?.id).toBe('b');
+    expect(handler.listProxyAccounts('sess-2').items.find((i) => i.active)?.id).toBe('a');
+
+    AccountManager.markRateLimitedAndRotate('b', '60', Date.now(), false);
+    expect(AccountManager.loadStore().activeAccount).toBe('a');
+    expect(AccountManager.resolveForSession('b')?.name).toBe('a');
   });
 });

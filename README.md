@@ -178,8 +178,9 @@ nscc account remove work
 ```
 
 Inside a running Claude Code session, you can also inspect or switch accounts at any time without leaving the TUI:
-- `/proxy-account` — list registered Claude accounts, active indicator, and remaining cooldown timers
-- `/proxy-account <number>` or `/proxy-account <name>` — switch the active Claude account immediately
+- `/proxy-account` — opens Claude Code's native picker listing registered accounts (active marked, cooldown shown)
+- `/proxy-account <number>` or `/proxy-account <name>` — switch directly
+- **Per-session**: the choice applies to **this session only**; other sessions keep their own account. Rate-limit rotation is also per session (cooldowns are shared, so other sessions avoid a limited account). `nscc account use <name>` sets the default for new sessions.
 
 ---
 
@@ -213,7 +214,7 @@ Inside a running Claude Code session, you can also inspect or switch accounts at
 | `nscc models --set <model_id>` | Set and save the active fallback model |
 | `nscc account add <name>` | Add a Claude account token (via `claude setup-token` or `--token`) for mid-session auto-switch |
 | `nscc account list` | List registered Claude accounts and cooldown status |
-| `nscc account use <name>` | Manually switch the active Claude account |
+| `nscc account use <name>` | Set the default Claude account for new sessions |
 | `nscc account remove <name>` | Remove a Claude account from the pool |
 | `/proxy-model [num\|id]` | Native local in-chat command to list or switch the session's fallback model (zero context pollution) |
 | `/proxy-account [num\|name]` | Native local in-chat command to list or switch Claude accounts mid-session (zero context pollution) |
