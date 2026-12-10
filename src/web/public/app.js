@@ -131,6 +131,7 @@ $('#side').addEventListener('click', async (e) => {
   const t = e.target;
   if (t.closest('[data-act=home]')) return showTab('home');
   if (t.closest('[data-act=pair]')) return showPair();
+  if (t.closest('[data-act=reload]')) return hardReload();
   if (t.closest('[data-act=notify]')) return toggleNotify();
   if (t.closest('[data-act=settings]')) return settingsTab();
   if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
@@ -773,6 +774,24 @@ function settingsTab() {
     load().catch(() => {});
   });
 }
+
+
+// ---------- muat ulang & pembaruan (PWA tidak punya tombol reload) ----------
+async function hardReload() {
+  try { (await navigator.serviceWorker?.getRegistrations?.())?.forEach((r) => r.update()); } catch {}
+  location.reload();
+}
+let uiVersion = null;
+async function checkVersion() {
+  try {
+    const { v } = await (await fetch('/version', { cache: 'no-store' })).json();
+    if (uiVersion === null) { uiVersion = v; return; }
+    if (v !== uiVersion) $('#update').hidden = false;
+  } catch {}
+}
+$('#updateBtn').onclick = hardReload;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+checkVersion(); setInterval(checkVersion, 60000);
 
 // ---------- login & start ----------
 function showLogin() { $('#login').hidden = false; $('#tok').focus(); }

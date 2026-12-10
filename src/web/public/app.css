@@ -205,3 +205,5 @@ textarea.plain{flex:1;width:100%;border:0;background:var(--bg);color:var(--txt);
 .sw{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin-top:8px}
 .sw input{margin-top:3px;width:18px;height:18px}
 #mq{margin:6px 0}
+
+#update{position:fixed;left:12px;right:12px;top:calc(8px + env(safe-area-inset-top,0px));z-index:70;display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--panel2);border:1px solid var(--acc);border-radius:14px;padding:8px 8px 8px 14px;box-shadow:0 6px 20px rgba(0,0,0,.5)}

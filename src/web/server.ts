@@ -114,6 +114,18 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.status(401).json({ error: 'kode kedaluwarsa atau sudah dipakai' });
   });
 
+  // Version of the UI files, so an installed PWA can tell when an update is available.
+  app.get('/version', (_req, res) => {
+    const dir = path.join(__dirname, 'public');
+    let v = 0;
+    try {
+      for (const f of fs.readdirSync(dir)) v = Math.max(v, Math.floor(fs.statSync(path.join(dir, f)).mtimeMs));
+    } catch {
+      // ignore
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ v });
+  });
   app.use(
     express.static(path.join(__dirname, 'public'), {
       index: 'index.html',
