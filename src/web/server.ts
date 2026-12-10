@@ -14,6 +14,7 @@ import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists } from './sessions.js';
+import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +50,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     return Boolean(d);
   };
   const pairings = new Pairings();
+  const historyIndex = new HistoryIndex();
+  historyIndex.refresh(true).catch(() => {});
 
   /** Public https base of this server as the phone sees it (Tailscale Serve), if known. */
   function remoteBase(req?: Request): string | null {
@@ -320,6 +323,11 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     }
   });
   api.get('/history', async (_req, res) => res.json(await listHistory(state.hiddenHistory)));
+  api.get('/history/search', async (req, res) => {
+    historyIndex.refresh().catch(() => {}); // pick up newly written messages without blocking this request
+    const q = String(req.query.q ?? '').slice(0, 200);
+    res.json({ ...historyIndex.stats(), results: historyIndex.search(q, state.hiddenHistory) });
+  });
   api.delete('/history/:id', (req, res) => {
     if (/^[A-Za-z0-9_-]+$/.test(req.params.id) && !state.hiddenHistory.includes(req.params.id)) {
       state.hiddenHistory.push(req.params.id);

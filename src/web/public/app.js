@@ -234,8 +234,21 @@ async function refreshLive() {
 }
 
 // ---------- beranda ----------
+function renderHomeForce() { const a = document.activeElement; if (a?.id === 'hq') a.blur(); renderHome(); $('#hq')?.focus(); }
+let histQuery = '', searchTimer = null, searchSeq = 0;
+const hl = (text, terms) => { let h = esc(text); for (const t of terms) h = h.replace(new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>'); return h; };
+async function runSearch(q, keep) {
+  const my = ++searchSeq; const out = $('#hres'); if (!out) return;
+  if (!keep) out.innerHTML = '<div class="empty">Mencari…</div>';
+  let d; try { d = await json('/history/search?q=' + encodeURIComponent(q)); } catch { return; }
+  if (my !== searchSeq || !$('#hres')) return;
+  const terms = q.toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
+  const note = d.ready ? '' : `<div class="empty">⏳ Masih mengindeks percakapan lama (${d.done}/${d.total}). Hasil bisa belum lengkap.</div>`;
+  $('#hres').innerHTML = note + (d.results.length ? d.results.map((h) => `<div class="row hit" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${hl(h.title, terms)}</div><div class="snip">${hl(h.snippet, terms)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)} · ${h.hits}× cocok</small></div><span class="badge">lanjutkan</span></div>`).join('') : '<div class="empty">Tidak ada yang cocok.</div>');
+}
 function renderHome() {
   const pane = tabs.get('home')?.pane; if (!pane) return;
+  if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
   const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small><div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button data-files="${i}">Berkas</button></div></div>`).join('');
@@ -243,11 +256,20 @@ function renderHome() {
   box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari workspace di bawah.</div>'}
     <h2>Workspace</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada workspace. Tekan “Tambah folder”.</div>'}
-    <h2>Riwayat sesi</h2>${hist || '<div class="empty">Belum ada riwayat.</div>'}`;
+    <h2>Riwayat sesi</h2>
+    <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
+    <div id="hres">${histQuery ? '' : (hist || '<div class="empty">Belum ada riwayat.</div>')}</div>`;
+  if (histQuery) runSearch(histQuery, true);
   box.scrollTop = top;
 }
 function buildHome(pane) {
   const box = document.createElement('div'); box.className = 'home'; pane.append(box);
+  box.addEventListener('input', (e) => {
+    if (e.target.id !== 'hq') return;
+    histQuery = e.target.value.trim(); clearTimeout(searchTimer);
+    if (!histQuery) { searchSeq++; const o = $('#hres'); if (o) o.innerHTML = ''; return renderHomeForce(); }
+    searchTimer = setTimeout(() => runSearch(histQuery), 250);
+  });
   box.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.dataset.kill) return killSession(t.dataset.kill);
