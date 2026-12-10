@@ -1,0 +1,919 @@
+/* nscc web UI — tanpa build step. Dirancang HP-dulu (touch), tetap nyaman di desktop. */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const coarse = matchMedia('(pointer:coarse)').matches;
+const base = (p) => p.split('/').filter(Boolean).pop() || p;
+const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('nscc.' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('nscc.' + k, JSON.stringify(v)) };
+
+const state = { ws: [], live: [], hist: [] };
+
+// ---------- util ----------
+function toast(msg, err = false) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+  $('#toasts').append(t); setTimeout(() => t.remove(), 2600);
+}
+function ago(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return 'baru saja'; if (s < 3600) return Math.floor(s / 60) + ' mnt lalu';
+  if (s < 86400) return Math.floor(s / 3600) + ' jam lalu'; return Math.floor(s / 86400) + ' hari lalu';
+}
+const STATUS = { working: 'bekerja…', waiting: 'menunggu Anda', idle: 'siap' };
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
+  return r;
+}
+const json = async (...a) => (await api(...a)).json();
+
+// ---------- modal ----------
+function sheet(html, bind) {
+  $('#sheet').innerHTML = html; $('#modal').hidden = false;
+  bind?.($('#sheet'));
+}
+function closeSheet() { $('#modal').hidden = true; $('#sheet').innerHTML = ''; }
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeSheet(); });
+function ask(title, text, okLabel = 'Ya') {
+  return new Promise((res) => sheet(`<h3>${esc(title)}</h3><div class="path">${esc(text)}</div><div class="foot"><button data-r="0">Batal</button><button class="primary" data-r="1">${esc(okLabel)}</button></div>`, (s) => {
+    s.onclick = (e) => { const r = e.target.dataset.r; if (r !== undefined) { closeSheet(); res(r === '1'); } };
+  }));
+}
+
+// ---------- viewport (keyboard HP) ----------
+const vv = window.visualViewport;
+function fitViewport() {
+  const h = vv ? vv.height * vv.scale : innerHeight;
+  document.documentElement.style.setProperty('--vh', h + 'px');
+  $('#app').style.transform = vv && vv.offsetTop ? `translateY(${vv.offsetTop}px)` : '';
+  if (!vv || vv.offsetTop === 0) window.scrollTo(0, 0);
+}
+vv?.addEventListener('resize', fitViewport); vv?.addEventListener('scroll', fitViewport); fitViewport();
+
+// ---------- tabs ----------
+const tabs = new Map();
+let current = null;
+let dockTarget = null; // bila terisi, berkas dibuka di panel kanan sesi, bukan sebagai tab
+function openTab(key, title, build, opts = {}) {
+  if (dockTarget) {
+    const d = dockTarget; dockTarget = null;
+    return d.show(key, title, build);
+  }
+  if (tabs.has(key)) return showTab(key);
+  const pane = document.createElement('div'); pane.className = 'pane'; $('#view').append(pane);
+  const tab = document.createElement('div'); tab.className = 'tab'; tab.setAttribute('role', 'tab');
+  tab.innerHTML = `<span class="lbl"></span>` + (opts.pinned ? '' : '<button class="x" aria-label="Tutup">✕</button>');
+  tab.querySelector('.lbl').textContent = title;
+  tab.onclick = (e) => { if (e.target.closest('.x')) closeTab(key); else showTab(key); };
+  $('#tabs').append(tab);
+  const entry = { pane, tab, dirty: false, dispose() {}, setTitle: (t) => (tab.querySelector('.lbl').textContent = t) };
+  tabs.set(key, entry);
+  const d = build(pane, entry); if (typeof d === 'function') entry.dispose = d;
+  showTab(key);
+}
+function showTab(key) {
+  current = key;
+  for (const [k, t] of tabs) { t.pane.classList.toggle('on', k === key); t.tab.classList.toggle('on', k === key); }
+  tabs.get(key)?.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  tabs.get(key)?.pane.dispatchEvent(new Event('shown'));
+  updateKeys();
+  closeSide();
+  if (key === 'home') renderHome();
+}
+function updateKeys() {
+  const e = tabs.get(current);
+  $('#keys').hidden = !(current?.startsWith('t:') && e?.mode === 'term' && (coarse || innerWidth <= 760));
+}
+async function closeTab(key) {
+  const t = tabs.get(key); if (!t) return;
+  if (t.dirty && !(await ask('Perubahan belum disimpan', 'Tutup tanpa menyimpan?', 'Tutup'))) return;
+  t.dispose(); t.pane.remove(); t.tab.remove(); tabs.delete(key);
+  if (current === key) showTab([...tabs.keys()].pop() || 'home');
+}
+
+// ---------- sidebar ----------
+const openSide = () => { $('#side').classList.add('open'); $('#scrim').classList.add('on'); };
+function closeSide() { $('#side').classList.remove('open'); $('#scrim').classList.remove('on'); }
+$('#menu').onclick = openSide; $('#closeSide').onclick = closeSide; $('#scrim').onclick = closeSide;
+
+const labelFor = (s) => {
+  const same = state.live.filter((x) => x.cwd === s.cwd).length > 1;
+  return base(s.cwd) + (same ? ' · ' + s.id.slice(0, 3) : '');
+};
+function renderLive() {
+  const box = $('#secLive');
+  box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
+  for (const s of state.live) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
+}
+async function fillTree(dir, box, onFile) {
+  const r = await api('/tree?path=' + encodeURIComponent(dir)); const items = await r.json();
+  if (!Array.isArray(items)) { box.innerHTML = '<div class="empty">gagal</div>'; return; }
+  box.innerHTML = '';
+  for (const it of items) {
+    const full = dir + '/' + it.name;
+    const n = document.createElement('div'); n.className = 'n'; n.textContent = (it.dir ? '▸ ' : fileIcon(it.name) + ' ') + it.name;
+    const kids = document.createElement('div'); kids.className = 'kids'; kids.hidden = true;
+    n.onclick = async () => {
+      if (!it.dir) return onFile(full, n);
+      kids.hidden = !kids.hidden; n.textContent = (kids.hidden ? '▸ ' : '▾ ') + it.name;
+      if (!kids.hidden && !kids.childElementCount) await fillTree(full, kids, onFile);
+    };
+    box.append(n, kids);
+  }
+  if (!items.length) box.innerHTML = '<div class="empty">kosong</div>';
+}
+$('#side').addEventListener('click', async (e) => {
+  const t = e.target;
+  if (t.closest('[data-act=home]')) return showTab('home');
+  if (t.closest('[data-act=pair]')) return showPair();
+  if (t.closest('[data-act=reload]')) return hardReload();
+  if (t.closest('[data-act=notify]')) return toggleNotify();
+  if (t.closest('[data-act=settings]')) return settingsTab();
+  if (t.closest('[data-act=newsess]')) return chooseFolder();
+  const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
+});
+
+// pilih folder untuk sesi baru: workspace yang ada, atau folder lain
+function chooseFolder() {
+  closeSide();
+  sheet(`<h3>Sesi baru di folder…</h3><div class="list">${state.ws.map((w, i) => `<div class="row" data-new="${i}"><span>📁</span><div class="grow"><div class="t">${esc(w.name)}</div><small>${esc(w.path)}</small></div></div>`).join('') || '<div class="empty">Belum ada folder.</div>'}</div><div class="foot"><button data-c="1">Batal</button><button class="primary" data-other="1">Folder lain…</button></div>`, (sh) => {
+    sh.onclick = (e) => {
+      const r = e.target.closest('[data-new]');
+      if (r) { closeSheet(); return newSession(state.ws[r.dataset.new].path); }
+      if (e.target.dataset.c) return closeSheet();
+      if (e.target.dataset.other) { closeSheet(); pickFolder(); }
+    };
+  });
+}
+
+// ---------- workspace picker ----------
+async function pickFolder(start) {
+  async function show(p) {
+    const r = await api('/browse' + (p ? '?path=' + encodeURIComponent(p) : '')); const d = await r.json();
+    if (!r.ok) return toast(d.error, true);
+    sheet(`<h3>Pilih folder workspace</h3><div class="path">${esc(d.path)}</div>
+      <div class="list">${d.parent ? '<div class="row" data-go="' + esc(d.parent) + '">⬆ ..</div>' : ''}${d.dirs.map((n) => `<div class="row" data-go="${esc(d.path.replace(/\/$/, '') + '/' + n)}">📁 <div class="grow t">${esc(n)}</div></div>`).join('') || '<div class="empty">Tidak ada subfolder.</div>'}</div>
+      <div class="foot"><button data-c="1">Batal</button><button class="primary" data-pick="${esc(d.path)}">Pilih folder ini</button></div>`, (s) => {
+      s.onclick = async (e) => {
+        const go = e.target.closest('[data-go]'); if (go) return show(go.dataset.go);
+        if (e.target.dataset.c) return closeSheet();
+        if (e.target.dataset.pick) {
+          const r2 = await api('/workspaces', 'POST', { path: e.target.dataset.pick });
+          if (!r2.ok) return toast((await r2.json()).error, true);
+          state.ws = await r2.json(); closeSheet(); renderHome(); toast('Folder ditambahkan'); newSession(e.target.dataset.pick);
+        }
+      };
+    });
+  }
+  show(start);
+}
+
+// ---------- sesi ----------
+async function newSession(cwd, resume) {
+  let r = await api('/sessions', 'POST', { cwd, resume });
+  if (r.status === 403) {
+    if (!(await ask('Folder belum jadi workspace', `${cwd}\nTambahkan sebagai workspace lalu lanjut?`, 'Tambahkan'))) return;
+    const w = await api('/workspaces', 'POST', { path: cwd });
+    if (!w.ok) return toast((await w.json()).error, true);
+    state.ws = await w.json();
+    r = await api('/sessions', 'POST', { cwd, resume });
+  }
+  const j = await r.json(); if (!r.ok) return toast(j.error || 'gagal membuat sesi', true);
+  await refreshLive(); openTerm(j.id);
+}
+async function killSession(id) {
+  if (!(await ask('Matikan sesi?', 'Proses nscc/claude di sesi ini akan dihentikan.', 'Matikan'))) return;
+  await api('/sessions/' + id, 'DELETE'); closeTab('t:' + id); await refreshLive(); renderHome();
+}
+function openTerm(id) {
+  const s = state.live.find((x) => x.id === id);
+  if (!s) { toast('Sesi tidak ditemukan', true); return refreshLive(); }
+  termTab(id, labelFor(s));
+}
+// ---------- notifikasi ----------
+let swReg = null;
+async function notifyOn() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return false;
+  swReg = swReg || await navigator.serviceWorker.register('/sw.js').catch(() => null);
+  return Boolean(swReg) && Notification.permission === 'granted' && store.get('notify', false);
+}
+async function toggleNotify() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return toast('Browser ini tidak mendukung notifikasi. Di iPhone: Bagikan → Tambah ke Layar Utama dulu.', true);
+  if (store.get('notify', false)) { store.set('notify', false); renderNotifyBtn(); return toast('Notifikasi dimatikan'); }
+  const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  if (p !== 'granted') return toast('Izin notifikasi ditolak', true);
+  store.set('notify', true); await notifyOn(); renderNotifyBtn(); toast('Notifikasi aktif');
+}
+function renderNotifyBtn() { const b = $('#notifyBtn'); if (b) b.textContent = store.get('notify', false) ? '🔔 Notifikasi: aktif' : '🔕 Notifikasi: mati'; }
+navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open) openTerm(e.data.open); });
+const waitSince = new Map(), workSince = new Map(), notified = new Set();
+async function maybeNotify(s) {
+  const now = Date.now(), visible = !document.hidden;
+  if (s.status === 'waiting') { if (!waitSince.has(s.id)) waitSince.set(s.id, now); } else waitSince.delete(s.id);
+  if (s.status === 'working') { if (!workSince.has(s.id)) workSince.set(s.id, now); }
+  let kind = null;
+  if (s.status === 'waiting' && now - waitSince.get(s.id) >= 5000 && !notified.has(s.id + ':w')) { kind = 'w'; notified.add(s.id + ':w'); }
+  if (s.status !== 'waiting') notified.delete(s.id + ':w');
+  if (s.status === 'idle' && workSince.has(s.id)) { const long = now - workSince.get(s.id) > 20000; workSince.delete(s.id); if (long) kind = kind || 'd'; }
+  if (!kind || visible || !(await notifyOn())) return;
+  // teks tetap: tidak membocorkan isi percakapan ke layar kunci
+  swReg.showNotification(kind === 'w' ? 'Claude menunggu Anda' : 'Claude selesai', { body: labelFor(s), tag: s.id + kind, data: { id: s.id }, vibrate: [80] });
+}
+
+async function refreshLive() {
+  const prev = new Map(state.live.map((s) => [s.id, s.status]));
+  state.live = await json('/sessions');
+  renderLive();
+  let waiting = 0;
+  for (const s of state.live) {
+    maybeNotify(s);
+    if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu Anda`); navigator.vibrate?.(60); } }
+  }
+  document.title = (waiting ? `(${waiting}) ` : '') + 'nscc';
+  if (current === 'home') renderHome();
+}
+
+// ---------- beranda ----------
+function renderHomeForce() { const a = document.activeElement; if (a?.id === 'hq') a.blur(); renderHome(); $('#hq')?.focus(); }
+let histQuery = '', searchTimer = null, searchSeq = 0;
+const hl = (text, terms) => { let h = esc(text); for (const t of terms) h = h.replace(new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>'); return h; };
+async function runSearch(q, keep) {
+  const my = ++searchSeq; const out = $('#hres'); if (!out) return;
+  if (!keep) out.innerHTML = '<div class="empty">Mencari…</div>';
+  let d; try { d = await json('/history/search?q=' + encodeURIComponent(q)); } catch { return; }
+  if (my !== searchSeq || !$('#hres')) return;
+  const terms = q.toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
+  const note = d.ready ? '' : `<div class="empty">⏳ Masih mengindeks percakapan lama (${d.done}/${d.total}). Hasil bisa belum lengkap.</div>`;
+  $('#hres').innerHTML = note + (d.results.length ? d.results.map((h) => `<div class="row hit" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${hl(h.title, terms)}</div><div class="snip">${hl(h.snippet, terms)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)} · ${h.hits}× cocok</small></div><span class="badge">lanjutkan</span></div>`).join('') : '<div class="empty">Tidak ada yang cocok.</div>');
+}
+function renderHome() {
+  const pane = tabs.get('home')?.pane; if (!pane) return;
+  if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
+  const box = pane.firstElementChild; const top = box.scrollTop;
+  const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small><div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
+  const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small></div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
+  box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+    <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
+    <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
+    <h2>Riwayat sesi</h2>
+    <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
+    <div id="hres">${histQuery ? '' : (hist || '<div class="empty">Belum ada riwayat.</div>')}</div>`;
+  if (histQuery) runSearch(histQuery, true);
+  box.scrollTop = top;
+}
+function buildHome(pane) {
+  const box = document.createElement('div'); box.className = 'home'; pane.append(box);
+  box.addEventListener('input', (e) => {
+    if (e.target.id !== 'hq') return;
+    histQuery = e.target.value.trim(); clearTimeout(searchTimer);
+    if (!histQuery) { searchSeq++; const o = $('#hres'); if (o) o.innerHTML = ''; return renderHomeForce(); }
+    searchTimer = setTimeout(() => runSearch(histQuery), 250);
+  });
+  box.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.dataset.kill) return killSession(t.dataset.kill);
+    if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
+    if (t.dataset.rm !== undefined) {
+      const w = state.ws[t.dataset.rm];
+      if (await ask('Hapus folder dari daftar?', `${w.path}\n(Folder tidak dihapus, hanya dari daftar. Sesi yang berjalan tidak terpengaruh.)`, 'Hapus')) { state.ws = await json('/workspaces', 'DELETE', { path: w.path }); renderHome(); }
+      return;
+    }
+    if (t.dataset.addws) return pickFolder();
+    if (t.dataset.hide) { await api('/history/' + t.dataset.hide, 'DELETE'); state.hist = state.hist.filter((h) => h.id !== t.dataset.hide); return renderHome(); }
+    const r = t.closest('[data-resume]'); if (r) return newSession(r.dataset.cwd, r.dataset.resume);
+    const o = t.closest('[data-open]'); if (o) return openTerm(o.dataset.open);
+  });
+}
+
+// ---------- terminal ----------
+const KEYS = [
+  ['⌨', 'kbd'], ['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['Ctrl', 'ctrl'], ['Alt', 'alt'], '|',
+  ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], '|',
+  ['Enter', '\r'], ['^C', '\x03'], ['^D', '\x04'], ['^L', '\x0c'], '|',
+  ['/', '/'], ['-', '-'], ['~', '~'], ['|', '|'], ['`', '`'], ['Tempel', 'paste'],
+];
+const mods = { ctrl: false, alt: false };
+let activeTerm = null; // { send, focus, blurKb }
+function buildKeys() {
+  const bar = $('#keys');
+  bar.innerHTML = KEYS.map((k) => (k === '|' ? '<span class="sep"></span>' : `<button data-k="${esc(k[1])}" ${k[1] === 'ctrl' || k[1] === 'alt' ? `id="mod-${k[1]}"` : ''}>${esc(k[0])}</button>`)).join('');
+  // pointerdown + preventDefault: tombol tidak mencuri fokus, jadi keyboard HP tidak menutup.
+  bar.addEventListener('pointerdown', async (e) => {
+    const b = e.target.closest('button'); if (!b) return; e.preventDefault();
+    const k = b.dataset.k; if (!activeTerm) return;
+    if (k === 'ctrl' || k === 'alt') { mods[k] = !mods[k]; b.classList.toggle('on', mods[k]); return; }
+    if (k === 'kbd') return activeTerm.toggleKb();
+    if (k === 'paste') { try { activeTerm.send(await navigator.clipboard.readText(), true); } catch { toast('Izin clipboard ditolak / tidak tersedia', true); } return; }
+    activeTerm.send(k);
+  });
+}
+function applyMods(d) {
+  if (mods.ctrl && d.length === 1) {
+    const c = d.toUpperCase().charCodeAt(0);
+    if (c >= 64 && c <= 95) d = String.fromCharCode(c - 64); else if (d === ' ') d = '\0';
+  }
+  if (mods.alt && !d.startsWith('\x1b')) d = '\x1b' + d;
+  if (mods.ctrl || mods.alt) { mods.ctrl = mods.alt = false; $('#mod-ctrl')?.classList.remove('on'); $('#mod-alt')?.classList.remove('on'); }
+  return d;
+}
+
+
+// ---------- chat ----------
+function md(src) {
+  const parts = String(src).split(/```/);
+  return parts.map((seg, i) => {
+    if (i % 2) { const nl = seg.indexOf('\n'); return `<pre class="code">${esc(nl >= 0 ? seg.slice(nl + 1) : seg)}</pre>`; }
+    return esc(seg).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/^#{1,4} (.+)$/gm, '<b>$1</b>').replace(/^[-*] (.+)$/gm, '• $1')
+      .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  }).join('');
+}
+const TOOL_ICON = { Bash: '⌘', Read: '📖', Edit: '✏️', Write: '📝', Grep: '🔎', Glob: '🔎', WebFetch: '🌐', WebSearch: '🌐', Task: '🤖', Agent: '🤖' };
+function diffHtml(o, n) {
+  const side = (t, cls, sign) => String(t).split('\n').map((l) => `<div class="${cls}">${sign} ${esc(l)}</div>`).join('');
+  return `<div class="diff">${side(o, 'del', '−')}${side(n, 'add', '+')}</div>`;
+}
+function toolHtml(b) {
+  const head = `<div class="tool"><span>${TOOL_ICON[b.name] || '🔧'} ${esc(b.name)}</span><small>${esc(b.summary || '')}</small></div>`;
+  return b.old !== undefined ? head + `<details class="res" open><summary>perubahan</summary>${diffHtml(b.old, b.new)}</details>` : head;
+}
+function resultHtml(b) {
+  return `<details class="res${b.err ? ' err' : ''}"><summary>${b.err ? '⚠ error' : 'hasil'}</summary><pre>${esc(b.text || '')}</pre></details>`;
+}
+function renderMsg(m) {
+  const el = document.createElement('div'); el.className = 'msg-' + m.role;
+  let html = '', run = [];
+  const flush = () => {
+    if (!run.length) return;
+    const tools = run.filter((x) => x.t === 'tool').length;
+    const inner = run.map((x) => (x.t === 'tool' ? toolHtml(x) : resultHtml(x))).join('');
+    const failed = run.some((x) => x.err);
+    html += tools >= 3 ? `<details class="group${failed ? ' err' : ''}"><summary>🔧 ${tools} langkah${failed ? ' · ada error' : ''}</summary>${inner}</details>` : inner;
+    run = [];
+  };
+  for (const b of m.blocks) {
+    if (b.t === 'tool' || b.t === 'result') { run.push(b); continue; }
+    flush();
+    if (b.t === 'text') html += `<div class="bubble ${m.role}">${md(b.text)}</div>`;
+    else if (b.t === 'image') html += `<div class="tool"><span>🖼 gambar</span></div>`;
+  }
+  flush();
+  el.innerHTML = html; return el;
+}
+function buildChat(id, pane, getStatus, send) {
+  const box = document.createElement('div'); box.className = 'chat';
+  box.innerHTML = `<div class="feed"><div class="msg">Memuat percakapan…</div></div>
+    <button class="jump" hidden>⬇ <span></span></button>
+    <div class="ask" hidden></div>
+    <div class="tray" hidden></div>
+    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="drop" hidden>Lepaskan untuk melampirkan</div>
+    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button></div>`;
+  const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
+  let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
+  // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
+  let run = null;
+  function decorate(el) {
+    const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return el;
+    el.querySelectorAll('.bubble.user').forEach((b) => {
+      b.innerHTML = b.innerHTML.replace(/@(\.nscc-uploads\/[\w.-]+)/g, (_, rel) => {
+        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(cwd + '/' + rel);
+        return /\.(png|jpe?g|gif|webp)$/i.test(rel) ? `<a class="thumb" href="${url}" target="_blank"><img src="${url}" alt="${esc(nm)}"></a>` : `<a class="chip" href="${url}" target="_blank">📄 ${esc(nm)}</a>`;
+      });
+    });
+    return el;
+  }
+  // Pesan yang masih antre di Claude Code (dikirim saat Claude sibuk): tampil sebagai gelembung "antre" sampai terserap.
+  const queuedEls = [];
+  const textOf = (m) => m.blocks.map((b) => b.text || '').join('\n').trim();
+  function dropQueued(text) { const i = queuedEls.findIndex((q) => q.text === text); if (i >= 0) { queuedEls[i].el.remove(); queuedEls.splice(i, 1); } }
+  function addMsg(m) {
+    if (m.cancel) { dropQueued(textOf(m)); return; }
+    if (m.queued) {
+      run = null;
+      const el = decorate(renderMsg(m)); el.classList.add('queued');
+      el.insertAdjacentHTML('beforeend', '<div class="qnote">⏳ Antre · menunggu Claude selesai <button class="qnow" data-qnow="1">Kirim sekarang</button><button class="qcancel" data-qcancel="1">Batalkan</button></div>');
+      feed.append(el); queuedEls.push({ text: textOf(m), el }); return;
+    }
+    if (m.role === 'user') dropQueued(textOf(m));
+    if (!m.blocks.every((b) => b.t === 'tool' || b.t === 'result')) { run = null; return feed.append(decorate(renderMsg(m))); }
+    if (!run) {
+      const box = document.createElement('details'); box.className = 'group'; box.open = true;
+      box.innerHTML = '<summary></summary><div></div>'; feed.append(box); run = { box, inner: box.lastChild, sum: box.firstChild, tools: 0, err: false, auto: true };
+      box.addEventListener('toggle', () => { if (!run || run.box !== box) return; });
+    }
+    for (const b of m.blocks) { run.inner.insertAdjacentHTML('beforeend', b.t === 'tool' ? toolHtml(b) : resultHtml(b)); if (b.t === 'tool') run.tools++; if (b.err) run.err = true; }
+    run.sum.textContent = `🔧 ${run.tools} langkah${run.err ? ' · ada error' : ''}`;
+    run.box.classList.toggle('err', run.err);
+    if (run.auto && run.tools >= 3) { run.box.open = false; run.auto = false; }
+  }
+  const jump = $('.jump', box);
+  const syncJump = () => { jump.hidden = stick; $('span', jump).textContent = unseen ? `${unseen} baru` : 'terbaru'; };
+  feed.addEventListener('scroll', () => { stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; if (stick) unseen = 0; syncJump(); }, { passive: true });
+  const toBottom = () => { if (stick) feed.scrollTop = feed.scrollHeight; };
+  jump.onclick = () => { stick = true; unseen = 0; feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' }); syncJump(); };
+  async function poll() {
+    if (closed || busy) return; busy = true;
+    try {
+      const r = await api(`/sessions/${id}/chat` + (next != null ? `?after=${next}` : '')); const d = await r.json();
+      if (d.pending) { if (empty) feed.innerHTML = '<div class="msg">Belum ada percakapan. Ketik pesan pertama di bawah.</div>'; }
+      else {
+        if (d.reset) { feed.innerHTML = ''; empty = true; run = null; queuedEls.length = 0; }
+        if (d.messages.length) { if (empty) { feed.innerHTML = ''; empty = false; } for (const m of d.messages) { addMsg(m); if (!stick && m.role === 'assistant') unseen++; } toBottom(); syncJump(); }
+        else if (empty && next == null) feed.innerHTML = '<div class="msg">Belum ada percakapan. Ketik pesan pertama di bawah.</div>';
+        next = d.next;
+      }
+      const st = getStatus();
+      let typing = $('.typing', feed);
+      if (st === 'working' && !typing) { typing = document.createElement('div'); typing.className = 'typing'; typing.textContent = 'Claude sedang bekerja…'; feed.append(typing); toBottom(); }
+      else if (st !== 'working' && typing) typing.remove();
+      else if (typing) feed.append(typing);
+      if (st === 'waiting') {
+        const t = await (await api(`/sessions/${id}/capture`)).text();
+        const tail = t.split('\n').filter((l) => l.trim()).slice(-12).join('\n');
+        ask.hidden = false;
+        ask.innerHTML = `<div class="path">Claude butuh jawaban Anda:</div><pre>${esc(tail)}</pre><div class="foot"><button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Escape" class="danger">Tolak / Esc</button><button data-k="Enter">Enter</button></div>`;
+      } else ask.hidden = true;
+    } catch {}
+    busy = false;
+  }
+  const loop = () => { if (closed) return; if (!document.hidden && !pane.hidden && box.offsetParent) poll(); timer = setTimeout(loop, getStatus() === 'idle' ? 2500 : 1200); };
+  loop();
+  // ---- lampiran ----
+  const tray = $('.tray', box), fileIn = $('input[type=file]', box), drop = $('.drop', box);
+  const atts = []; // { name, rel, url, image, state: 'up'|'ok'|'err' }
+  const sizeTxt = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  function drawTray() {
+    tray.hidden = !atts.length;
+    tray.innerHTML = atts.map((a, i) => `<div class="att ${a.state}">${a.image ? `<img src="${a.url}" alt="">` : '<span class="ic">📄</span>'}<div class="nm">${esc(a.name)}<small>${a.state === 'up' ? 'mengunggah…' : a.state === 'err' ? esc(a.msg || 'gagal') : sizeTxt(a.size)}</small></div><button data-rmatt="${i}" aria-label="Hapus">✕</button></div>`).join('');
+  }
+  async function attach(files) {
+    for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) { toast(`${f.name || 'berkas'} lebih dari 25 MB`, true); continue; }
+      const name = f.name && f.name !== 'image.png' ? f.name : `${f.type.startsWith('image/') ? 'gambar' : 'berkas'}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg').split('+')[0]}`;
+      const a = { name, size: f.size, image: f.type.startsWith('image/'), url: f.type.startsWith('image/') ? URL.createObjectURL(f) : '', state: 'up' };
+      atts.push(a); drawTray();
+      try {
+        const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'gagal');
+        a.rel = j.rel; a.state = 'ok';
+      } catch (err) { a.state = 'err'; a.msg = err.message; }
+      drawTray();
+    }
+  }
+  async function submit(text) {
+    text = text.trim();
+    if (atts.some((a) => a.state === 'up')) return toast('Tunggu unggahan selesai…');
+    const ok = atts.filter((a) => a.state === 'ok');
+    if (!text && !ok.length) return;
+    const refs = ok.map((a) => '@' + a.rel).join(' ');
+    const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
+    const r = await api(`/sessions/${id}/input`, 'POST', { text: full });
+    if (!r.ok) return toast('Gagal mengirim', true);
+    atts.length = 0; drawTray();
+    stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
+  }
+  fileIn.addEventListener('change', () => { const fs = [...fileIn.files]; if (!fs.length) return; toast(fs.length === 1 ? `Mengunggah ${fs[0].name || 'berkas'}…` : `Mengunggah ${fs.length} berkas…`); attach(fs); fileIn.value = ''; });
+  tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
+  ta.addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); attach(fs); } });
+  let dragN = 0;
+  box.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { dragN++; drop.hidden = false; } });
+  box.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; drop.hidden = true; } });
+  box.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
+  box.addEventListener('drop', (e) => { dragN = 0; drop.hidden = true; if (e.dataTransfer?.files?.length) { e.preventDefault(); attach([...e.dataTransfer.files]); } });
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
+  box.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
+    if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
+    if (t.closest('[data-attach]')) return fileIn.click();
+    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
+    if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
+    if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
+    const q = t.dataset.q; if (!q) return;
+    if (q.startsWith('/')) return submit(q);
+    await api(`/sessions/${id}/keys`, 'POST', { keys: [q] }); toast(q === 'Escape' ? 'Esc dikirim' : 'Terkirim');
+  });
+  return { el: box, poll, focus: () => ta.focus(), dispose() { closed = true; clearTimeout(timer); } };
+}
+
+function termTab(id, title) {
+  openTab('t:' + id, title, (pane, entry) => {
+    const sess = state.live.find((x) => x.id === id);
+    pane.classList.add('split');
+    const main = document.createElement('div'); main.className = 'smain'; pane.append(main);
+    const dock = buildDock(sess?.cwd, pane);
+    pane.append(dock.resizer, dock.el);
+    const wrap = document.createElement('div'); wrap.className = 'termwrap'; wrap.hidden = true;
+    entry.mode = store.get('mode', 'chat');
+    const seg = document.createElement('div'); seg.className = 'seg';
+    seg.innerHTML = '<button data-m="chat">💬 Chat</button><button data-m="term">⌨ Terminal</button><span class="grow"></span><button data-m="files" title="Berkas &amp; pratinjau">📁 Berkas</button><button data-m="more" aria-label="Alat">⋯</button>';
+    const chat = buildChat(id, pane, () => state.live.find((x) => x.id === id)?.status || 'idle', (d) => d);
+    main.append(seg, chat.el);
+    const banner = document.createElement('div'); banner.className = 'conn'; banner.textContent = 'Menyambung ulang…'; banner.hidden = true;
+    const fab = document.createElement('div'); fab.className = 'fab';
+    fab.innerHTML = '<button data-f="bottom" title="Ke bawah">⬇</button><button data-f="tools" title="Alat">⋯</button>';
+    main.append(banner, wrap, fab);
+    const setMode = (m) => {
+      entry.mode = m; if (m === 'chat' || m === 'term') store.set('mode', m);
+      chat.el.hidden = m !== 'chat'; wrap.hidden = m !== 'term'; fab.hidden = m !== 'term';
+      seg.querySelectorAll('[data-m]').forEach((b) => b.dataset.m !== 'files' && b.classList.toggle('on', b.dataset.m === m));
+      updateKeys(); if (m === 'term') { sendSize(); if (!coarse) term.focus(); } else if (!coarse) chat.focus();
+    };
+    pane.addEventListener('gototerm', () => setMode('term'));
+    seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'files') return dock.toggle(); if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
+
+    let fontSize = store.get('font', coarse ? 13 : 14);
+    const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#4c8dff', selectionBackground: '#33507a' } });
+    const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(wrap);
+
+    let ws, closed = false, retry = 0, scrolled = false, chain = Promise.resolve(), pending = 0, lastSize = '';
+    const wsSend = (d) => ws && ws.readyState === 1 && ws.send(d);
+    const sendSize = () => {
+      try { fit.fit(); } catch { return; }
+      const sz = term.cols + 'x' + term.rows; if (sz === lastSize) return; lastSize = sz;
+      wsSend('\u0000' + JSON.stringify({ cols: term.cols, rows: term.rows }));
+    };
+    function connect() {
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?id=${id}`);
+      ws.onopen = () => { retry = 0; banner.hidden = true; term.reset(); lastSize = ''; sendSize(); };
+      ws.onmessage = (e) => term.write(e.data);
+      ws.onclose = async () => {
+        if (closed) return;
+        // sesi sudah mati? maka berhenti mencoba.
+        let alive = true; try { alive = (await json('/sessions')).some((s) => s.id === id); } catch {}
+        if (!alive) { banner.hidden = false; banner.textContent = 'Sesi berakhir.'; return; }
+        banner.hidden = false; banner.textContent = 'Menyambung ulang…';
+        setTimeout(connect, Math.min(1000 * 2 ** retry++, 8000));
+      };
+    }
+    connect();
+
+    // Input. Bila pengguna scroll ke riwayat (tmux copy-mode), keluar dulu supaya ketikan masuk ke prompt.
+    function send(d, raw) {
+      if (!raw) d = applyMods(d);
+      if (scrolled || pending) {
+        scrolled = false; pending++;
+        chain = chain.then(() => api(`/sessions/${id}/bottom`, 'POST')).catch(() => {}).then(() => { wsSend(d); pending--; });
+      } else wsSend(d);
+    }
+    term.onData((d) => send(d));
+
+    // Scroll sentuh: xterm.js 6.0 tidak menangani sentuh, jadi ubah geseran jari menjadi roda mouse SGR untuk tmux.
+    let ty = 0, acc = 0, moved = false, vel = 0, lastT = 0, raf = 0, touching = false;
+    const lineH = () => Math.max(10, wrap.clientHeight / term.rows);
+    const wheel = (up) => { wsSend(`\x1b[<${up ? 64 : 65};1;1M`); if (up) scrolled = true; };
+    const pump = (dy) => {
+      acc += dy; const step = lineH() * 2; // 1 klik roda ≈ 5 baris di tmux
+      while (acc >= step) { wheel(true); acc -= step; }
+      while (acc <= -step) { wheel(false); acc += step; }
+    };
+    wrap.addEventListener('touchstart', (e) => {
+      cancelAnimationFrame(raf);
+      if (e.touches.length !== 1) { touching = false; return; }
+      touching = true; moved = false; ty = e.touches[0].clientY; acc = 0; vel = 0; lastT = performance.now();
+    }, { passive: true });
+    wrap.addEventListener('touchmove', (e) => {
+      if (!touching) return; e.preventDefault();
+      const y = e.touches[0].clientY, now = performance.now(), dy = y - ty;
+      if (Math.abs(dy) > 0) moved = true;
+      vel = dy / Math.max(1, now - lastT); ty = y; lastT = now; pump(dy);
+    }, { passive: false });
+    wrap.addEventListener('touchend', () => {
+      if (!touching) return; touching = false;
+      if (!moved) { term.focus(); return; } // ketuk = fokus (munculkan keyboard)
+      const tick = () => { vel *= 0.94; if (Math.abs(vel) < 0.03) return; pump(vel * 16); raf = requestAnimationFrame(tick); };
+      if (Math.abs(vel) > 0.2) raf = requestAnimationFrame(tick);
+    });
+
+    // Ukuran: ikuti wadah, kirim ke tmux hanya jika kolom/baris berubah.
+    let rt; const ro = new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(sendSize, 60); }); ro.observe(wrap);
+    const vis = () => { if (!document.hidden && ws && ws.readyState > 1 && !closed) { retry = 0; connect(); } };
+    document.addEventListener('visibilitychange', vis);
+
+    const setFont = (n) => { fontSize = Math.max(9, Math.min(24, n)); store.set('font', fontSize); term.options.fontSize = fontSize; sendSize(); };
+    const api_ = {
+      send, toggleKb() { const ta = term.textarea; if (document.activeElement === ta) ta.blur(); else term.focus(); },
+    };
+    pane.addEventListener('shown', () => { activeTerm = api_; if (entry.mode === 'term') { sendSize(); if (!coarse) term.focus(); } else chat.poll(); });
+    activeTerm = api_;
+    setMode(entry.mode);
+
+    fab.addEventListener('click', async (e) => {
+      const f = e.target.closest('[data-f]')?.dataset.f;
+      if (f === 'bottom') { scrolled = false; await api(`/sessions/${id}/bottom`, 'POST'); }
+      if (f === 'tools') sheet(`<h3>Alat terminal</h3>
+        <div class="foot" style="justify-content:space-between;align-items:center"><span>Ukuran font: <b id="fs">${fontSize}</b></span><span><button data-t="a-">A−</button> <button data-t="a+">A+</button></span></div>
+        <button class="wide" data-t="text">📋 Lihat layar sebagai teks</button>
+        <button class="wide" data-t="paste">📥 Tempel dari clipboard</button>
+        <button class="wide danger" data-t="kill">⏹ Matikan sesi ini</button>
+        <div class="foot"><button class="primary" data-t="x">Tutup</button></div>`, (s) => {
+        s.onclick = async (ev) => {
+          const t = ev.target.dataset.t; if (!t) return;
+          if (t === 'a-' || t === 'a+') { setFont(fontSize + (t === 'a+' ? 1 : -1)); $('#fs').textContent = fontSize; return; }
+          closeSheet();
+          if (t === 'text') textTab(id);
+          if (t === 'paste') { try { send(await navigator.clipboard.readText(), true); } catch { toast('Izin clipboard ditolak', true); } }
+          if (t === 'kill') killSession(id);
+        };
+      });
+    });
+    return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); term.dispose(); if (activeTerm === api_) activeTerm = null; };
+  });
+}
+// Panel kanan tiap sesi: pohon berkas folder sesi + pratinjau (editor / gambar / PDF)
+function buildDock(cwd, pane) {
+  const el = document.createElement('aside'); el.className = 'dock';
+  el.innerHTML = `<div class="dhead"><button class="sm" data-d="back" hidden>←</button><div class="grow dtitle">${esc(cwd ? base(cwd) : 'Berkas')}</div><button class="sm" data-d="refresh" title="Muat ulang">↻</button><button class="sm" data-d="close" aria-label="Tutup panel">✕</button></div><div class="dtree"></div><div class="dprev" hidden></div>`;
+  const resizer = document.createElement('div'); resizer.className = 'resizer';
+  const tree = $('.dtree', el), prev = $('.dprev', el), back = $('[data-d=back]', el), title = $('.dtitle', el);
+  const saved = +store.get('dockw', 0); if (saved) el.style.width = saved + 'px';
+  let cur = null;
+  const loadTree = () => { if (!cwd) { tree.innerHTML = '<div class="empty">Folder sesi tidak diketahui.</div>'; return; } tree.innerHTML = '<div class="empty">Memuat…</div>'; fillTree(cwd, tree, (p, n) => { tree.querySelectorAll('.n.sel').forEach((x) => x.classList.remove('sel')); n.classList.add('sel'); open(p); }); };
+  async function clearPrev() {
+    if (!cur) return true;
+    if (cur.entry.dirty && !(await ask('Perubahan belum disimpan', 'Tutup berkas tanpa menyimpan?', 'Tutup'))) return false;
+    cur.dispose(); prev.innerHTML = ''; cur = null; return true;
+  }
+  async function open(p) {
+    if (!(await clearPrev())) return;
+    tree.hidden = true; prev.hidden = false; back.hidden = false; title.textContent = base(p);
+    dockTarget = { show(key, ttl, build) {
+      const holder = document.createElement('div'); holder.className = 'pane on'; prev.append(holder);
+      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄] /u, '')) };
+      const d = build(holder, entry); if (typeof d === 'function') entry.dispose = d;
+      cur = { entry, dispose: () => entry.dispose() };
+    } };
+    openFile(p); dockTarget = null;
+  }
+  async function showTree() { if (!(await clearPrev())) return; prev.hidden = true; tree.hidden = false; back.hidden = true; title.textContent = cwd ? base(cwd) : 'Berkas'; }
+  const setOpen = (v) => { pane.classList.toggle('dock-open', v); store.set('dockopen', v); if (v && !tree.childElementCount) loadTree(); pane.dispatchEvent(new Event('shown')); };
+  el.addEventListener('click', (e) => { const d = e.target.dataset.d; if (d === 'close') setOpen(false); else if (d === 'back') showTree(); else if (d === 'refresh') { if (prev.hidden) loadTree(); else if (cur) toast('Tutup berkas lalu buka lagi untuk memuat ulang'); } });
+  resizer.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); resizer.setPointerCapture(e.pointerId);
+    const move = (ev) => { const w = Math.max(280, Math.min(pane.clientWidth - 320, pane.getBoundingClientRect().right - ev.clientX)); el.style.width = w + 'px'; };
+    const up = () => { resizer.removeEventListener('pointermove', move); resizer.removeEventListener('pointerup', up); store.set('dockw', parseInt(el.style.width, 10) || 0); };
+    resizer.addEventListener('pointermove', move); resizer.addEventListener('pointerup', up);
+  });
+  if (store.get('dockopen', false) && innerWidth > 900) setOpen(true);
+  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')) };
+}
+
+function textTab(id) {
+  openTab('x:' + id, '📋 teks ' + id.slice(0, 3), (pane) => {
+    pane.innerHTML = '<div class="bar"><div class="grow">Layar sesi (400 baris terakhir) — tekan lama untuk memilih &amp; menyalin</div><button data-r="1">↻ Muat ulang</button></div><pre class="textview"></pre>';
+    const pre = $('pre', pane);
+    const load = async () => { const r = await api(`/sessions/${id}/capture`); pre.textContent = await r.text(); pre.scrollTop = pre.scrollHeight; };
+    pane.onclick = (e) => { if (e.target.dataset.r) load(); };
+    load();
+  });
+}
+
+// ---------- berkas: editor, gambar, PDF ----------
+const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : '·';
+const fileUrl = (p) => '/api/file?path=' + encodeURIComponent(p);
+function openFile(p) {
+  const name = base(p);
+  if (/\.(png|jpe?g|gif|webp|svg)$/i.test(p)) return imageTab(p, name);
+  if (/\.pdf$/i.test(p)) return pdfTab(p, name);
+  editorTab(p, name);
+}
+function imageTab(p, name) {
+  openTab('f:' + p, '🖼 ' + name, (pane) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(name)}</div><button data-z="1">Ukuran asli / muat</button></div><div class="imgbox"><img src="${fileUrl(p)}" alt=""></div>`;
+    const box = $('.imgbox', pane); const img = $('img', pane);
+    img.onerror = () => (box.innerHTML = '<div class="msg">Gagal memuat gambar.</div>');
+    pane.onclick = (e) => { if (e.target.dataset.z || e.target === img) box.classList.toggle('actual'); };
+  });
+}
+function pdfTab(p, name) {
+  openTab('f:' + p, '📄 ' + name, (pane) => {
+    pane.innerHTML = `<div class="bar"><div class="grow" id="pinfo">${esc(name)}</div><button data-z="-">−</button><button data-z="0">Muat</button><button data-z="+">＋</button></div><div class="pdfbox"><div class="msg">Memuat PDF…</div></div>`;
+    const box = $('.pdfbox', pane); let zoom = 1, doc, pdfjs, io;
+    async function render() {
+      io?.disconnect(); box.innerHTML = '';
+      const first = await doc.getPage(1); const v1 = first.getViewport({ scale: 1 });
+      const fitScale = (box.clientWidth - 20) / v1.width, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = v1.width * fitScale * zoom, cssH = v1.height * fitScale * zoom;
+      io = new IntersectionObserver((ents) => ents.forEach(async (en) => {
+        if (!en.isIntersecting) return; const c = en.target; io.unobserve(c);
+        const page = await doc.getPage(+c.dataset.n); const vp = page.getViewport({ scale: fitScale * zoom * dpr });
+        c.width = vp.width; c.height = vp.height; c.style.width = vp.width / dpr + 'px'; c.style.height = vp.height / dpr + 'px';
+        page.render({ canvasContext: c.getContext('2d'), viewport: vp });
+      }), { root: box, rootMargin: '600px 0px' });
+      for (let n = 1; n <= doc.numPages; n++) { const c = document.createElement('canvas'); c.dataset.n = n; c.style.width = cssW + 'px'; c.style.height = cssH + 'px'; box.append(c); io.observe(c); }
+      $('#pinfo', pane).textContent = `${name} · ${doc.numPages} hal · ${Math.round(zoom * 100)}%`;
+    }
+    pane.onclick = (e) => { const z = e.target.dataset.z; if (!z || !doc) return; zoom = z === '0' ? 1 : Math.max(0.4, Math.min(5, zoom * (z === '+' ? 1.25 : 0.8))); render(); };
+    (async () => {
+      try {
+        pdfjs = await import('/vendor/pdfjs/build/pdf.min.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/build/pdf.worker.min.mjs';
+        const buf = new Uint8Array(await (await api('/file?path=' + encodeURIComponent(p))).arrayBuffer());
+        doc = await pdfjs.getDocument({ data: buf, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/', wasmUrl: '/vendor/pdfjs/wasm/' }).promise;
+        await render();
+      } catch (err) { box.innerHTML = `<div class="msg">Gagal membuka PDF.<br>${esc(err.message || err)}</div>`; }
+    })();
+    return () => { io?.disconnect(); doc?.destroy(); };
+  });
+}
+function textareaEditor(p, name) {
+  openTab('f:' + p, name, (pane, entry) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(p)}</div><button class="primary" data-s="1" disabled>Simpan</button></div><textarea class="plain" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" disabled></textarea>`;
+    const ta = $('textarea', pane), btn = $('[data-s]', pane); let saved = '';
+    api('/file?path=' + encodeURIComponent(p)).then(async (r) => {
+      if (!r.ok) { ta.value = (await r.json()).error || 'gagal'; return; }
+      saved = await r.text(); ta.value = saved; ta.disabled = false;
+    });
+    ta.addEventListener('input', () => { const d = ta.value !== saved; entry.dirty = d; btn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Tab') { e.preventDefault(); const i = ta.selectionStart; ta.setRangeText('  ', i, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } });
+    btn.onclick = async () => {
+      const r = await api('/file', 'PUT', { path: p, content: ta.value }); if (!r.ok) return toast('Gagal menyimpan', true);
+      saved = ta.value; entry.dirty = false; btn.disabled = true; entry.setTitle(name); toast('Tersimpan ✓');
+    };
+  });
+}
+function editorTab(p, name) {
+  if (coarse) return textareaEditor(p, name); // Monaco tidak mendukung layar sentuh
+  openTab('f:' + p, name, (pane, entry) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(p)}</div><button class="primary" data-s="1" disabled>Simpan</button></div><div class="editor"><div class="msg">Memuat…</div></div>`;
+    const host = $('.editor', pane), saveBtn = $('[data-s]', pane); let editor, saved = '';
+    const save = async () => {
+      if (!editor) return; const content = editor.getValue();
+      const r = await api('/file', 'PUT', { path: p, content }); if (!r.ok) return toast('Gagal menyimpan', true);
+      saved = content; entry.dirty = false; entry.setTitle(name); saveBtn.disabled = true; toast('Tersimpan ✓');
+    };
+    saveBtn.onclick = save;
+    require.config({ paths: { vs: '/vendor/monaco/vs' } });
+    require(['vs/editor/editor.main'], async () => {
+      const r = await api('/file?path=' + encodeURIComponent(p));
+      if (!r.ok) { host.innerHTML = `<div class="msg">${esc((await r.json()).error || 'gagal')}</div>`; return; }
+      saved = await r.text(); host.innerHTML = '';
+      editor = monaco.editor.create(host, { value: saved, theme: 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);
+      editor.onDidChangeModelContent(() => { const d = editor.getValue() !== saved; entry.dirty = d; saveBtn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
+    });
+    return () => editor?.dispose();
+  });
+}
+
+
+// ---------- hubungkan HP (QR) ----------
+let pairTimer = null;
+function closePair() { clearInterval(pairTimer); pairTimer = null; closeSheet(); }
+async function showPair() {
+  closeSide();
+  const r = await api('/pair/new', 'POST'); const d = await r.json();
+  if (!r.ok) return sheet(`<h3>Hubungkan HP</h3><div class="path">${esc(d.error)}</div><div class="foot"><button class="primary" data-c="1">Tutup</button></div>`, (s) => (s.onclick = (e) => e.target.dataset.c && closeSheet()));
+  const devs = await json('/devices').catch(() => []);
+  const draw = (left) => {
+    $('#qrleft') && ($('#qrleft').textContent = left > 0 ? `Berlaku ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Kedaluwarsa');
+  };
+  sheet(`<h3>Hubungkan HP</h3>
+    <div class="qrbox"><div class="qr">${d.svg}</div>
+      <div>Buka kamera HP, arahkan ke kode ini.<br><small class="path">Pastikan HP sudah login Tailscale. Kode sekali pakai.</small></div>
+      <div class="path" id="qrleft"></div></div>
+    ${devs.length ? '<h4 style="margin:6px 0 0">Perangkat terhubung</h4>' + devs.map((v) => `<div class="dev"><div class="grow"><div>${esc(v.name)}</div><small class="path">dipakai ${ago(v.last)}</small></div><button class="sm danger" data-revoke="${v.id}">Putuskan</button></div>`).join('') : ''}
+    <div class="foot"><button data-c="1">Tutup</button></div>`, (s) => {
+    s.onclick = async (e) => {
+      if (e.target.dataset.c) return closePair();
+      if (e.target.dataset.revoke) { await api('/devices/' + e.target.dataset.revoke, 'DELETE'); toast('Perangkat diputus'); closePair(); showPair(); }
+    };
+  });
+  const tick = async () => {
+    const left = Math.round((d.expires - Date.now()) / 1000); draw(left);
+    try {
+      const st = await json('/pair/' + d.id);
+      if (st.state === 'paired') { closePair(); toast(`📱 ${st.deviceName || 'HP'} terhubung`); navigator.vibrate?.(50); }
+      else if (st.state === 'expired') { closePair(); toast('Kode kedaluwarsa', true); }
+    } catch { closePair(); }
+  };
+  clearInterval(pairTimer); pairTimer = setInterval(tick, 1500); tick();
+}
+
+
+// ---------- pengaturan: akun & model ----------
+function settingsTab() {
+  openTab('settings', '⚙ Akun & Model', (pane) => {
+    const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
+    let data = null, models = null, modelErr = '', q = '';
+    const load = async () => { data = await json('/settings'); draw(); };
+    function draw() {
+      const f = data.fallback, kept = q;
+      box.innerHTML = `
+        <h2>Akun Claude</h2>
+        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
+        <div class="list2">${data.accounts.map((a) => `<div class="row2"><span class="dot ${a.cooling ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div><small>${a.cooling ? `cooldown ${a.cooling}s` : 'siap'}</small></div>${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
+        <details class="addacc"><summary>＋ Tambah akun</summary>
+          <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
+          <input type="text" id="accName" placeholder="Nama akun (mis. kantor)" autocapitalize="off"><input type="password" id="accTok" placeholder="Token (sk-ant-oat…)" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="primary" data-addacc="1">Simpan akun</button></details>
+
+        <h2>Provider fallback &amp; model</h2>
+        <div class="card" style="cursor:default">
+          <div class="h"><span>🔀</span><div class="grow">${esc(f.provider)} · <b>${esc(f.model)}</b></div></div>
+          <small>${esc(f.baseUrl)} · API key: ${f.hasKey ? 'tersimpan' : 'belum ada'}</small>
+          <label class="sw"><input type="checkbox" id="fbOn" ${f.enabled ? 'checked' : ''}> Fallback aktif saat semua akun kena batas</label>
+          <label class="sw"><input type="checkbox" id="fbForce" ${f.forceFallback ? 'checked' : ''}> Paksa selalu pakai fallback (abaikan akun Claude)</label>
+        </div>
+        <div class="empty">Preset cepat:</div>
+        <div class="hero">${data.presets.map((p) => `<button data-preset="${esc(p)}" ${p === f.provider ? 'class="primary"' : ''}>${esc(p)}</button>`).join('')}</div>
+        <details class="addacc"><summary>Ubah URL / API key</summary>
+          <input type="text" id="fbUrl" placeholder="Base URL" value="${esc(f.baseUrl)}" autocapitalize="off" spellcheck="false">
+          <input type="password" id="fbKey" placeholder="${f.hasKey ? 'API key baru (kosongkan = tidak diubah)' : 'API key'}" autocomplete="off" spellcheck="false">
+          <button class="primary" data-savefb="1">Simpan</button></details>
+
+        <h2>Pilih model</h2>
+        <div class="hero"><button data-loadmodels="1">${models ? '↻ Muat ulang daftar' : '⬇ Ambil daftar model dari provider'}</button></div>
+        ${modelErr ? `<div class="empty" style="color:var(--bad)">${esc(modelErr)}</div>` : ''}
+        ${models ? `<input type="text" id="mq" placeholder="Cari model… (${models.length})" value="${esc(kept)}" autocapitalize="off" spellcheck="false">
+          <div class="list2 mlist">${models.filter((m) => m.toLowerCase().includes(kept.toLowerCase())).slice(0, 150).map((m) => `<div class="row2 pick" data-model="${esc(m)}"><div class="grow t">${esc(m)}</div>${m === f.model ? '<span class="badge idle">dipakai</span>' : ''}</div>`).join('') || '<div class="empty">Tidak ada yang cocok.</div>'}</div>` : ''}
+        <div class="empty">Model berlaku untuk sesi baru. Sesi yang sedang berjalan: ketuk <b>/proxy-model</b> di chat.</div>`;
+      const mq = $('#mq', box); if (mq && kept) { mq.focus(); mq.setSelectionRange(kept.length, kept.length); }
+    }
+    box.addEventListener('input', (e) => { if (e.target.id === 'mq') { q = e.target.value; draw(); } });
+    box.addEventListener('change', async (e) => {
+      if (e.target.id === 'fbOn' || e.target.id === 'fbForce') {
+        const r = await api('/settings/fallback', 'PUT', e.target.id === 'fbOn' ? { enabled: e.target.checked } : { forceFallback: e.target.checked });
+        if (r.ok) { data = await r.json(); draw(); toast('Disimpan'); } else toast('Gagal menyimpan', true);
+      }
+    });
+    box.addEventListener('click', async (e) => {
+      const d = e.target.dataset; const put = async (body) => { const r = await api('/settings/fallback', 'PUT', body); const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Disimpan ✓'); };
+      if (d.def) { const r = await api('/settings/accounts/default', 'POST', { name: d.def }); if (r.ok) { data = await r.json(); draw(); toast(`Default: ${d.def}`); } }
+      else if (d.delacc) { if (await ask('Hapus akun?', `“${d.delacc}” dihapus dari daftar nscc. Login Claude CLI Anda tidak terpengaruh.`, 'Hapus')) { const r = await api('/settings/accounts/' + encodeURIComponent(d.delacc), 'DELETE'); data = await r.json(); draw(); } }
+      else if (d.addacc) {
+        const r = await api('/settings/accounts', 'POST', { name: $('#accName', box).value, token: $('#accTok', box).value });
+        const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Akun ditambahkan ✓');
+      }
+      else if (d.preset) { if (await ask('Ganti provider?', `Pakai preset “${d.preset}”. URL dan API key khusus Anda dipertahankan bila provider sama.`, 'Ganti')) { models = null; await put({ preset: d.preset }); } }
+      else if (d.savefb) { models = null; await put({ baseUrl: $('#fbUrl', box).value, apiKey: $('#fbKey', box).value }); }
+      else if (d.loadmodels) { modelErr = ''; const r = await api('/settings/models'); const j = await r.json(); if (!r.ok) { modelErr = j.error; models = null; } else models = j.models; draw(); }
+      else if (d.model || e.target.closest('[data-model]')) { const m = d.model || e.target.closest('[data-model]').dataset.model; await put({ model: m }); }
+    });
+    load().catch(() => {});
+  });
+}
+
+
+// ---------- muat ulang & pembaruan (PWA tidak punya tombol reload) ----------
+async function hardReload() {
+  try { (await navigator.serviceWorker?.getRegistrations?.())?.forEach((r) => r.update()); } catch {}
+  location.reload();
+}
+let uiVersion = null;
+async function checkVersion() {
+  try {
+    const { v } = await (await fetch('/version', { cache: 'no-store' })).json();
+    if (uiVersion === null) { uiVersion = v; return; }
+    if (v !== uiVersion) $('#update').hidden = false;
+  } catch {}
+}
+$('#updateBtn').onclick = hardReload;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+checkVersion(); setInterval(checkVersion, 60000);
+
+// ---------- login & start ----------
+function showLogin() { $('#login').hidden = false; $('#tok').focus(); }
+async function doLogin(token) {
+  const r = await fetch('/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+  if (r.ok) { $('#login').hidden = true; $('#err').textContent = ''; return start(); }
+  $('#err').textContent = 'Token salah.';
+}
+$('#loginForm').onsubmit = (e) => { e.preventDefault(); doLogin($('#tok').value.trim()); };
+
+let started = false, pollers = [];
+async function start() {
+  if (!started) { started = true; buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
+  try {
+    [state.ws, state.live, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/history')]);
+  } catch { return; }
+  renderLive(); renderHome();
+  pollers.forEach(clearInterval);
+  pollers = [
+    setInterval(() => { if ((!document.hidden || store.get('notify', false)) && $('#login').hidden) refreshLive().catch(() => {}); }, 4000),
+    setInterval(async () => { if (!document.hidden && $('#login').hidden) { state.hist = await json('/history').catch(() => state.hist); if (current === 'home') renderHome(); } }, 30000),
+  ];
+}
+(async () => {
+  const hash = location.hash;
+  const clean = () => history.replaceState(null, '', location.pathname);
+  const pm = hash.match(/^#p=([\w-]+)/);
+  if (pm) { // dipindai dari QR: tukar kode sekali-pakai dengan cookie perangkat ini
+    clean();
+    const r = await fetch('/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pm[1] }) });
+    if (r.ok) return start();
+    showLogin(); $('#err').textContent = 'Kode QR kedaluwarsa atau sudah dipakai. Buat ulang dari laptop.'; return;
+  }
+  const m = hash.match(/^#t=([\w-]+)/);
+  if (m) { clean(); return doLogin(m[1]); }
+  // laptop ini: coba login lokal otomatis bila belum punya sesi
+  const probe = await fetch('/api/workspaces');
+  if (probe.status === 401) {
+    const l = await fetch('/auth/local', { method: 'POST' });
+    if (!l.ok) return showLogin();
+  }
+  start();
+})();

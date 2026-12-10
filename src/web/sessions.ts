@@ -1,0 +1,382 @@
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+
+export type PaneStatus = 'working' | 'waiting' | 'idle';
+
+export interface LiveSession {
+  id: string;
+  status: PaneStatus;
+  cwd: string;
+  created: number;
+  activity: number;
+}
+
+export interface HistorySession {
+  id: string;
+  cwd: string;
+  title: string;
+  mtime: number;
+}
+
+const PREFIX = 'nscc-';
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+
+function tmux(args: string[]): string {
+  // -u: force UTF-8 so tmux does not mangle separators when run without a locale (launchd).
+  return execFileSync('tmux', ['-u', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** Heuristic: look at the last visible lines of the pane to guess what Claude Code is doing. */
+function paneStatus(id: string): PaneStatus {
+  try {
+    const tail = tmux(['capture-pane', '-p', '-t', PREFIX + id])
+      .split('\n')
+      .filter((l) => l.trim())
+      .slice(-14)
+      .join('\n');
+    if (/esc to interrupt/i.test(tail)) return 'working';
+    if (/Do you want to|\(y\/n\)|\[Y\/n\]|❯ 1\. |Allow .*\?/i.test(tail)) return 'waiting';
+  } catch {
+    // pane gone
+  }
+  return 'idle';
+}
+
+export function listLive(): LiveSession[] {
+  try {
+    // '|' is printable (tmux rewrites tabs/control chars); cwd may contain it, so split from both ends.
+    const out = tmux(['list-sessions', '-F', '#{session_name}|#{session_created}|#{session_activity}|#{session_path}']);
+    return out
+      .split('\n')
+      .filter((l) => l.startsWith(PREFIX))
+      .map((l) => {
+        const [name, created, activity, ...rest] = l.split('|');
+        const id = name.slice(PREFIX.length);
+        return { id, status: paneStatus(id), cwd: rest.join('|'), created: +created * 1000, activity: +activity * 1000 };
+      });
+  } catch {
+    return []; // no tmux server running yet
+  }
+}
+
+export function sessionExists(id: string): boolean {
+  return SAFE_ID.test(id) && listLive().some((s) => s.id === id);
+}
+
+export function createSession(cwd: string, cliPath: string, resumeId?: string): string {
+  if (resumeId && !SAFE_ID.test(resumeId)) throw new Error('invalid resume id');
+  const id = Math.random().toString(36).slice(2, 8);
+  const cid = resumeId ? '' : crypto.randomUUID();
+  const cmd = [process.execPath, cliPath, ...(resumeId ? ['--resume', resumeId] : ['--session-id', cid])]
+    .map((a) => `'${a.replace(/'/g, `'\\''`)}'`)
+    .join(' ');
+  // Larger scrollback for this session only: bump the global default, create, then restore it.
+  let prevLimit = '';
+  try {
+    prevLimit = tmux(['show-options', '-gv', 'history-limit']).trim();
+    tmux(['set-option', '-g', 'history-limit', '30000']);
+  } catch {
+    // no server yet; the new-session below starts one
+  }
+  try {
+    tmux(['new-session', '-d', '-s', PREFIX + id, '-c', cwd, '-x', '120', '-y', '32', cmd]);
+  } finally {
+    if (prevLimit) {
+      try {
+        tmux(['set-option', '-g', 'history-limit', prevLimit]);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  tmux(['set-option', '-t', PREFIX + id, 'status', 'off']);
+  if (cid) tmux(['set-option', '-t', PREFIX + id, '@cid', cid]);
+  if (resumeId) tmux(['set-option', '-t', PREFIX + id, '@rid', resumeId]);
+  tmux(['set-option', '-t', PREFIX + id, 'mouse', 'on']);
+  return id;
+}
+
+export function killSession(id: string): void {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  tmux(['kill-session', '-t', PREFIX + id]);
+}
+
+export function attachArgs(id: string): string[] {
+  return ['attach-session', '-t', PREFIX + id];
+}
+
+async function readMeta(file: string): Promise<{ cwd: string; title: string }> {
+  let cwd = '';
+  let title = '';
+  const stream = fs.createReadStream(file, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream });
+  let n = 0;
+  for await (const line of rl) {
+    if (++n > 60) break;
+    try {
+      const j = JSON.parse(line);
+      if (!cwd && typeof j.cwd === 'string') cwd = j.cwd;
+      if (!title && j.type === 'user') {
+        const c = j.message?.content;
+        const text = typeof c === 'string' ? c : Array.isArray(c) ? c.find((p: any) => p.type === 'text')?.text : '';
+        if (text && !text.startsWith('<')) title = text.slice(0, 100);
+      }
+      if (cwd && title) break;
+    } catch {
+      // skip malformed line
+    }
+  }
+  rl.close();
+  stream.destroy();
+  return { cwd, title };
+}
+
+export async function listHistory(hidden: string[] = [], limit = 60): Promise<HistorySession[]> {
+  const root = path.join(os.homedir(), '.claude', 'projects');
+  const files: { file: string; mtime: number }[] = [];
+  try {
+    for (const dir of fs.readdirSync(root)) {
+      const d = path.join(root, dir);
+      if (!fs.statSync(d).isDirectory()) continue;
+      for (const f of fs.readdirSync(d)) {
+        if (f.endsWith('.jsonl')) files.push({ file: path.join(d, f), mtime: fs.statSync(path.join(d, f)).mtimeMs });
+      }
+    }
+  } catch {
+    return [];
+  }
+  files.sort((a, b) => b.mtime - a.mtime);
+  const out: HistorySession[] = [];
+  const skip = new Set(hidden);
+  for (const { file, mtime } of files) {
+    if (out.length >= limit) break;
+    if (skip.has(path.basename(file, '.jsonl'))) continue;
+    const meta = await readMeta(file);
+    // Skip automated sessions (claude-mem observers etc.), empty ones, and ones whose folder is gone.
+    if (!meta.cwd || !meta.title || /^Condense the tool payload|^You are a Claude-Mem|^<observed_from/i.test(meta.title) || !fs.existsSync(meta.cwd)) continue;
+    out.push({ id: path.basename(file, '.jsonl'), cwd: meta.cwd, title: meta.title, mtime });
+  }
+  return out;
+}
+
+export function capture(id: string, lines = 400): string {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  return tmux(['capture-pane', '-p', '-J', '-S', `-${lines}`, '-t', PREFIX + id]);
+}
+
+/** Leave tmux copy-mode (scrollback) so the view jumps back to the live bottom. */
+export function exitCopyMode(id: string): void {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  try {
+    tmux(['copy-mode', '-q', '-t', PREFIX + id]);
+  } catch {
+    // not in copy-mode
+  }
+}
+
+// ---------- chat: transcript + input ----------
+export interface ChatBlock {
+  t: 'text' | 'tool' | 'result' | 'image';
+  text?: string;
+  name?: string;
+  summary?: string;
+  old?: string;
+  new?: string;
+  err?: boolean;
+}
+export interface ChatMsg {
+  id: string;
+  role: 'user' | 'assistant';
+  ts: string;
+  blocks: ChatBlock[];
+  /** User message waiting in Claude Code's queue (sent while it was busy). */
+  queued?: boolean;
+  /** The queued message was withdrawn before delivery. */
+  cancel?: boolean;
+}
+
+function sessionInfo(id: string) {
+  const raw = tmux(['display-message', '-p', '-t', PREFIX + id, '#{session_created}|#{session_path}']).trim();
+  const bar = raw.indexOf('|');
+  const out = [raw.slice(bar + 1), raw.slice(0, bar)]; // [cwd, created]
+  const opt = (name: string) => {
+    try {
+      return tmux(['show-options', '-v', '-t', PREFIX + id, name]).trim();
+    } catch {
+      return '';
+    }
+  };
+  return { cwd: out[0], created: +out[1] * 1000, cid: opt('@cid'), rid: opt('@rid') };
+}
+
+export function transcriptPath(id: string): string | null {
+  if (!SAFE_ID.test(id)) return null;
+  const { cwd, created, cid, rid } = sessionInfo(id);
+  const dir = path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+  if (cid && fs.existsSync(path.join(dir, cid + '.jsonl'))) return path.join(dir, cid + '.jsonl');
+  try {
+    const newest = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.jsonl'))
+      .map((f) => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .filter((x) => x.m >= created - 2000)
+      .sort((a, b) => b.m - a.m)[0];
+    if (newest) return path.join(dir, newest.f);
+  } catch {
+    // no project dir yet
+  }
+  if (rid && fs.existsSync(path.join(dir, rid + '.jsonl'))) return path.join(dir, rid + '.jsonl');
+  return null;
+}
+
+function toolSummary(input: any): string {
+  if (!input || typeof input !== 'object') return '';
+  const v = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description ?? input.query ?? Object.values(input).find((x) => typeof x === 'string');
+  return typeof v === 'string' ? v.slice(0, 160) : '';
+}
+
+export function simplify(j: any): ChatMsg | null {
+  // Messages typed while Claude is working: enqueue -> (absorbed as a queued_command attachment | dequeued | removed)
+  if (j?.type === 'queue-operation' && typeof j.content === 'string' && j.content.trim() && !j.content.trimStart().startsWith('<')) {
+    if (j.operation === 'enqueue') return { id: 'q:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], queued: true };
+    if (j.operation === 'popAll' || (j.operation === 'remove' && !j.reason)) return { id: 'c:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], cancel: true };
+    return null;
+  }
+  if (j?.type === 'attachment' && j.attachment?.type === 'queued_command') {
+    const a = j.attachment;
+    const text = typeof a.prompt === 'string' ? a.prompt : '';
+    if (!text.trim() || text.trimStart().startsWith('<') || (a.origin?.kind && a.origin.kind !== 'human')) return null;
+    return { id: j.uuid ?? 'a:' + (a.timestamp ?? ''), role: 'user', ts: a.timestamp ?? j.timestamp ?? '', blocks: [{ t: 'text', text }] };
+  }
+  if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain || j.isMeta) return null;
+  const c = j.message?.content;
+  const blocks: ChatBlock[] = [];
+  if (typeof c === 'string') {
+    if (!c.trim() || c.trimStart().startsWith('<')) return null;
+    blocks.push({ t: 'text', text: c });
+  } else if (Array.isArray(c)) {
+    for (const p of c) {
+      if (p.type === 'text' && p.text?.trim() && !p.text.trimStart().startsWith('<')) blocks.push({ t: 'text', text: p.text });
+      else if (p.type === 'tool_use') {
+        const b: ChatBlock = { t: 'tool', name: p.name, summary: toolSummary(p.input) };
+        if (p.name === 'Edit' && typeof p.input?.old_string === 'string') {
+          b.old = p.input.old_string.slice(0, 1200);
+          b.new = String(p.input.new_string ?? '').slice(0, 1200);
+        }
+        blocks.push(b);
+      }
+      else if (p.type === 'tool_result') {
+        const raw = typeof p.content === 'string' ? p.content : Array.isArray(p.content) ? p.content.map((x: any) => x.text ?? '').join('\n') : '';
+        blocks.push({ t: 'result', text: raw.slice(0, 2000), err: p.is_error === true });
+      } else if (p.type === 'image') blocks.push({ t: 'image' });
+    }
+  }
+  if (!blocks.length) return null;
+  return { id: j.uuid ?? '', role: j.type, ts: j.timestamp ?? '', blocks };
+}
+
+/** Read new transcript lines. `after` is a byte offset; without it, return roughly the last 300KB. */
+export function readChat(id: string, after?: number): { next: number; messages: ChatMsg[]; reset?: boolean } | null {
+  const file = transcriptPath(id);
+  if (!file) return null;
+  const size = fs.statSync(file).size;
+  let reset = false;
+  let start = after ?? Math.max(0, size - 8_000_000);
+  if (start > size) {
+    start = 0;
+    reset = true;
+  }
+  const buf = Buffer.alloc(size - start);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, buf, 0, buf.length, start);
+  } finally {
+    fs.closeSync(fd);
+  }
+  let from = 0;
+  if (after == null && start > 0) {
+    const nl = buf.indexOf(0x0a);
+    from = nl < 0 ? buf.length : nl + 1; // drop the partial first line
+  }
+  const last = buf.lastIndexOf(0x0a);
+  if (last < from) return { next: start + from, messages: [], reset };
+  const text = buf.subarray(from, last + 1).toString('utf8');
+  const messages: ChatMsg[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try {
+      const m = simplify(JSON.parse(line));
+      if (m) messages.push(m);
+    } catch {
+      // skip malformed line
+    }
+  }
+  return { next: start + last + 1, messages: after == null ? messages.slice(-150) : messages, reset };
+}
+
+export async function sendText(id: string, text: string, enter = true): Promise<void> {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  tmux(['set-buffer', '-b', 'nscc-in', '--', text]);
+  tmux(['paste-buffer', '-p', '-d', '-b', 'nscc-in', '-t', PREFIX + id]); // bracketed paste keeps newlines as text
+  if (enter) {
+    await new Promise((r) => setTimeout(r, 180));
+    tmux(['send-keys', '-t', PREFIX + id, 'Enter']);
+  }
+}
+
+const KEYS = new Set(['Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'BTab', 'C-c', 'C-d', 'C-l', 'C-x', 'C-s', '1', '2', '3', '4', '5', 'y', 'n']);
+export function sendKeys(id: string, keys: string[]): void {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  for (const k of keys) if (!KEYS.has(k)) throw new Error('key not allowed: ' + k);
+  tmux(['send-keys', '-t', PREFIX + id, ...keys]);
+}
+
+export function sessionCwd(id: string): string | null {
+  if (!SAFE_ID.test(id)) return null;
+  try {
+    return sessionInfo(id).cwd || null;
+  } catch {
+    return null;
+  }
+}
+
+export const UPLOAD_DIR = '.nscc-uploads';
+const MAX_UPLOAD = 25 * 1024 * 1024;
+
+export function safeUploadName(raw: string): string {
+  const base = path.basename(String(raw || 'file')).normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-80);
+  return base || 'file';
+}
+
+/** Save an uploaded file inside the session folder and return its path relative to that folder. */
+export function saveUpload(id: string, name: string, data: Buffer): { rel: string; size: number } {
+  const cwd = sessionCwd(id);
+  if (!cwd) throw new Error('sesi tidak ditemukan');
+  if (!data.length) throw new Error('berkas kosong');
+  if (data.length > MAX_UPLOAD) throw new Error('berkas lebih dari 25 MB');
+  const dir = path.join(cwd, UPLOAD_DIR);
+  fs.mkdirSync(dir, { recursive: true });
+  // Keep uploads out of git without touching tracked files (local-only exclude).
+  try {
+    const ex = path.join(cwd, '.git', 'info', 'exclude');
+    if (fs.existsSync(path.join(cwd, '.git', 'info')) && !fs.readFileSync(ex, 'utf8').includes(UPLOAD_DIR)) fs.appendFileSync(ex, `\n${UPLOAD_DIR}/\n`);
+  } catch {
+    // not a git repo, or exclude missing
+  }
+  // Prune uploads older than 7 days.
+  for (const f of fs.readdirSync(dir)) {
+    try {
+      const fp = path.join(dir, f);
+      if (Date.now() - fs.statSync(fp).mtimeMs > 7 * 86_400_000) fs.unlinkSync(fp);
+    } catch {
+      // ignore
+    }
+  }
+  const file = `${Date.now().toString(36)}-${safeUploadName(name)}`;
+  fs.writeFileSync(path.join(dir, file), data, { mode: 0o600 });
+  return { rel: `${UPLOAD_DIR}/${file}`, size: data.length };
+}
