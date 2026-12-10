@@ -163,6 +163,21 @@ export async function listHistory(hidden: string[] = [], limit = 60): Promise<Hi
   return out;
 }
 
+/** Transcript file of a history entry (any project folder), or null. */
+export function historyFile(tid: string): string | null {
+  if (!SAFE_ID.test(tid)) return null;
+  const root = path.join(os.homedir(), '.claude', 'projects');
+  try {
+    for (const d of fs.readdirSync(root)) {
+      const f = path.join(root, d, tid + '.jsonl');
+      if (fs.existsSync(f)) return f;
+    }
+  } catch {
+    // no projects yet
+  }
+  return null;
+}
+
 export function capture(id: string, lines = 400): string {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
   return tmux(['capture-pane', '-p', '-J', '-S', `-${lines}`, '-t', PREFIX + id]);
@@ -230,16 +245,18 @@ export function transcriptPath(id: string): string | null {
   }
   // Transcripts already owned by other live sessions in the same folder must not be claimed here.
   const claimed = new Set<string>();
-  for (const s of listLive()) {
-    if (s.id === id) continue;
-    try {
-      const o = sessionInfo(s.id);
-      if (o.cwd !== cwd) continue;
-      if (o.cid) claimed.add(o.cid + '.jsonl');
-      if (o.rid) claimed.add(o.rid + '.jsonl');
-    } catch {
-      // session vanished
+  try {
+    // One tmux call (user options are readable in formats); no per-session pane scans.
+    const out = tmux(['list-sessions', '-F', '#{session_name}|#{@cid}|#{@rid}|#{session_path}']);
+    for (const l of out.split('\n')) {
+      if (!l.startsWith(PREFIX)) continue;
+      const [name, ocid, orid, ...rest] = l.split('|');
+      if (name === PREFIX + id || rest.join('|') !== cwd) continue;
+      if (ocid) claimed.add(ocid + '.jsonl');
+      if (orid) claimed.add(orid + '.jsonl');
     }
+  } catch {
+    // no tmux server
   }
   try {
     const newest = fs

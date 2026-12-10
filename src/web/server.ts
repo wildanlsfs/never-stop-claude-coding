@@ -13,7 +13,8 @@ import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
-import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists } from './sessions.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
+import { usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
 
@@ -360,6 +361,20 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     } catch (e: any) {
       res.status(400).json({ error: 'tidak bisa membuka folder' });
     }
+  });
+  // Token/context statistics for the home screen: live sessions by tmux id, history by transcript id.
+  api.get('/stats', async (_req, res) => {
+    const live: Record<string, any> = {};
+    for (const s of listLive()) {
+      const u = usageOf(transcriptPath(s.id));
+      if (u) live[s.id] = u;
+    }
+    const hist: Record<string, any> = {};
+    for (const h of (await listHistory(state.hiddenHistory)).slice(0, 20)) {
+      const u = usageOf(historyFile(h.id));
+      if (u) hist[h.id] = u;
+    }
+    res.json({ live, hist });
   });
   api.get('/history', async (_req, res) => res.json(await listHistory(state.hiddenHistory)));
   api.get('/history/search', async (req, res) => {

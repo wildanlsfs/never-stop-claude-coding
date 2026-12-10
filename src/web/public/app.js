@@ -5,7 +5,7 @@ const coarse = matchMedia('(pointer:coarse)').matches;
 const base = (p) => p.split('/').filter(Boolean).pop() || p;
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('nscc.' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('nscc.' + k, JSON.stringify(v)) };
 
-const state = { ws: [], live: [], hist: [] };
+const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {} } };
 
 // ---------- util ----------
 function toast(msg, err = false) {
@@ -77,7 +77,7 @@ function showTab(key) {
   tabs.get(key)?.pane.dispatchEvent(new Event('shown'));
   updateKeys();
   closeSide();
-  if (key === 'home') renderHome();
+  if (key === 'home') { renderHome(); refreshStats(true); }
 }
 function updateKeys() {
   const e = tabs.get(current);
@@ -229,7 +229,7 @@ async function refreshLive() {
     if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu Anda`); navigator.vibrate?.(60); } }
   }
   document.title = (waiting ? `(${waiting}) ` : '') + 'nscc';
-  if (current === 'home') renderHome();
+  if (current === 'home') { renderHome(); refreshStats(); }
 }
 
 // ---------- beranda ----------
@@ -245,13 +245,28 @@ async function runSearch(q, keep) {
   const note = d.ready ? '' : `<div class="empty">⏳ Masih mengindeks percakapan lama (${d.done}/${d.total}). Hasil bisa belum lengkap.</div>`;
   $('#hres').innerHTML = note + (d.results.length ? d.results.map((h) => `<div class="row hit" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${hl(h.title, terms)}</div><div class="snip">${hl(h.snippet, terms)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)} · ${h.hits}× cocok</small></div><span class="badge">lanjutkan</span></div>`).join('') : '<div class="empty">Tidak ada yang cocok.</div>');
 }
+const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : String(n);
+let statsBusy = false, statsAt = 0;
+async function refreshStats(force) {
+  if (statsBusy || (!force && Date.now() - statsAt < 20000)) return; statsBusy = true; statsAt = Date.now();
+  try { state.stats = await json('/stats'); if (current === 'home') renderHome(); if (Object.values({ ...state.stats.live, ...state.stats.hist }).some((u) => !u.complete)) setTimeout(() => refreshStats(true), 3000); } catch {} finally { statsBusy = false; }
+}
+function statBar(u) {
+  if (!u) return '<div class="stat none">belum ada data token</div>';
+  const pct = Math.min(100, Math.round(u.context / u.window * 100)), left = Math.max(0, u.window - u.context);
+  const lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+  const model = u.model.replace(/^claude-/, '');
+  return `<div class="stat"><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>
+    <div class="srow"><span>Konteks <b>${fmtN(u.context)}</b> / ${fmtN(u.window)} (${pct}%)</span><span class="${lvl}">sisa ${fmtN(left)}</span></div>
+    <div class="srow dim"><span>${esc(model)} · ${u.turns} balasan</span><span>${u.complete ? '' : '⏳ '}↓${fmtN(u.input + u.cacheRead + u.cacheWrite)} ↑${fmtN(u.output)}</span></div></div>`;
+}
 function renderHome() {
   const pane = tabs.get('home')?.pane; if (!pane) return;
   if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
-  const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small><div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
-  const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small></div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
+  const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
