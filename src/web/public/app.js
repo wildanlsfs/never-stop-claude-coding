@@ -389,7 +389,7 @@ function buildChat(id, pane, getStatus, send) {
     if (m.queued) {
       run = null;
       const el = decorate(renderMsg(m)); el.classList.add('queued');
-      el.insertAdjacentHTML('beforeend', '<div class="qnote">⏳ Antre · dikirim setelah Claude selesai langkah ini <button class="qcancel" data-qcancel="1">Batalkan</button></div>');
+      el.insertAdjacentHTML('beforeend', '<div class="qnote">⏳ Antre · menunggu Claude selesai <button class="qnow" data-qnow="1">Kirim sekarang</button><button class="qcancel" data-qcancel="1">Batalkan</button></div>');
       feed.append(el); queuedEls.push({ text: textOf(m), el }); return;
     }
     if (m.role === 'user') dropQueued(textOf(m));
@@ -484,6 +484,7 @@ function buildChat(id, pane, getStatus, send) {
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }

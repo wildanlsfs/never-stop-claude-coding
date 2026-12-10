@@ -328,7 +328,7 @@ export async function sendText(id: string, text: string, enter = true): Promise<
   }
 }
 
-const KEYS = new Set(['Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'BTab', 'C-c', 'C-d', 'C-l', '1', '2', '3', '4', '5', 'y', 'n']);
+const KEYS = new Set(['Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'BTab', 'C-c', 'C-d', 'C-l', 'C-x', 'C-s', '1', '2', '3', '4', '5', 'y', 'n']);
 export function sendKeys(id: string, keys: string[]): void {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
   for (const k of keys) if (!KEYS.has(k)) throw new Error('key not allowed: ' + k);
