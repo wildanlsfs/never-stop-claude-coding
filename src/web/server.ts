@@ -86,22 +86,40 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${secure}`);
   }
 
+  // Brute-force guard for /auth and /pair: per client IP and globally (tunnels make the server reachable from the internet).
+  const fails = new Map<string, number[]>();
+  const clientKey = (req: Request) => String(req.headers['cf-connecting-ip'] ?? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() ?? '') || req.socket.remoteAddress || '?';
+  const recent = (k: string) => {
+    const now = Date.now();
+    const list = (fails.get(k) ?? []).filter((t) => now - t < 600_000);
+    fails.set(k, list);
+    return list;
+  };
+  const blocked = (req: Request) => recent(clientKey(req)).length >= 8 || recent('*').length >= 40;
+  const fail = (req: Request) => {
+    recent(clientKey(req)).push(Date.now());
+    recent('*').push(Date.now());
+  };
+  const tooMany = (res: Response) => res.status(429).json({ error: 'terlalu banyak percobaan, coba lagi 10 menit lagi' });
+
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => (/\/upload$/.test(req.path) ? next() : express.json({ limit: '5mb' })(req, res, next)));
 
   // Login: exchange the master token (or a one-time QR code) for a per-device HttpOnly cookie.
   app.post('/auth', (req, res) => {
+    if (blocked(req)) return tooMany(res);
     if (typeof req.body?.token === 'string' && safeEqual(req.body.token, state.token)) {
       issueDevice(req, res);
       return res.json({ ok: true });
     }
+    fail(req);
     res.status(401).json({ error: 'token salah' });
   });
   // Laptop convenience: a browser on this machine (Host=localhost, not via the Tailscale proxy) logs in without typing the token.
   app.post('/auth/local', (req, res) => {
     const host = String(req.headers.host ?? '');
-    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) && !['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'tailscale-user-login'].some((h) => req.headers[h]);
     const origin = req.headers.origin;
     const sameOrigin = Boolean(origin) && new URL(String(origin)).host === host;
     if (!local || !sameOrigin) return res.status(403).json({ error: 'hanya dari laptop ini' });
@@ -109,11 +127,13 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.json({ ok: true });
   });
   app.post('/pair', (req, res) => {
+    if (blocked(req)) return tooMany(res);
     const name = deviceNameFromUA(String(req.headers['user-agent'] ?? ''));
     if (typeof req.body?.code === 'string' && pairings.consume(req.body.code, name)) {
       issueDevice(req, res, name);
       return res.json({ ok: true });
     }
+    fail(req);
     res.status(401).json({ error: 'kode kedaluwarsa atau sudah dipakai' });
   });
 
@@ -403,5 +423,5 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
 
   await new Promise<void>((resolve) => server.listen(opts.port, opts.host, resolve));
-  return { token: state.token, port: opts.port, host: opts.host, createPairing: () => createPairing() };
+  return { token: state.token, port: opts.port, host: opts.host, createPairing: () => createPairing(), setPublicUrl: (u: string) => { opts.publicUrl = u; } };
 }

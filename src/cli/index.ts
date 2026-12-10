@@ -637,13 +637,51 @@ program
   .option('--open', 'Open the UI as a standalone app window (Chrome app mode)')
   .option('--url <url>', 'Public URL phones should use (default: detected from tailscale serve)')
   .option('--host <host>', 'Bind address (default 127.0.0.1; use `tailscale serve` for remote access)', '127.0.0.1')
+  .option('--tunnel <kind>', 'Expose publicly without Tailscale: cloudflare (quick tunnel) or ngrok')
+  .option('--tunnel-domain <domain>', 'Static ngrok domain (xxx.ngrok-free.app) so the URL never changes')
   .action(async (options) => {
     const { startWebServer } = await import('../web/server.js');
-    const { token, port, host, createPairing } = await startWebServer({ port: parseInt(options.port, 10), host: options.host, publicUrl: options.url });
+    const { token, port, host, createPairing, setPublicUrl } = await startWebServer({ port: parseInt(options.port, 10), host: options.host, publicUrl: options.url });
     console.log(`nscc web: http://${host}:${port}`);
     console.log(`Token: ${token}`);
     let remote = '';
+    if (options.tunnel) {
+      const kind = String(options.tunnel);
+      if (kind !== 'cloudflare' && kind !== 'ngrok') {
+        console.error('--tunnel harus cloudflare atau ngrok');
+        process.exit(1);
+      }
+      const args =
+        kind === 'cloudflare'
+          ? ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`]
+          : ['http', `127.0.0.1:${port}`, '--log', 'stdout', '--log-format', 'logfmt', ...(options.tunnelDomain ? [`--url=${options.tunnelDomain}`] : [])];
+      const child = spawn(kind === 'cloudflare' ? 'cloudflared' : 'ngrok', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child.on('error', (e) => {
+        console.error(`Gagal menjalankan ${kind}: ${e.message}. Sudah terpasang?`);
+        process.exit(1);
+      });
+      process.on('exit', () => child.kill());
+      remote = await new Promise<string>((resolve) => {
+        const timer = setTimeout(() => resolve(''), 30000);
+        const onData = (d: Buffer) => {
+          const m = kind === 'cloudflare' ? /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(String(d)) : /url=(https:\/\/\S+)/.exec(String(d));
+          if (m) {
+            clearTimeout(timer);
+            resolve(m[1] ?? m[0]);
+          }
+        };
+        child.stdout?.on('data', onData);
+        child.stderr?.on('data', onData);
+      });
+      if (!remote) console.error('Tunnel belum memberi URL dalam 30 detik.');
+      else setPublicUrl(remote);
+      child.on('exit', () => {
+        console.error('Tunnel berhenti.');
+        process.exit(1); // let launchd restart everything
+      });
+    }
     try {
+      if (remote) throw new Error('skip');
       const out = spawnSync('tailscale', ['serve', 'status', '--json'], { encoding: 'utf8', timeout: 4000 }).stdout;
       const web = Object.keys(JSON.parse(out || '{}').Web ?? {})[0];
       if (web) remote = `https://${web.endsWith(':443') ? web.slice(0, -4) : web}`;
@@ -651,7 +689,7 @@ program
       // tailscale not installed or serve not configured
     }
     if (remote) {
-      console.log(`Dari HP (Tailscale): ${remote}`);
+      console.log(`Dari HP${options.tunnel ? ` (${options.tunnel})` : ' (Tailscale)'}: ${remote}`);
       console.log(`Login otomatis:      ${remote}/#t=${token}`);
     } else {
       console.log(`Akses dari HP: tailscale serve --bg ${port}`);
@@ -683,6 +721,8 @@ webService
   .command('install')
   .description('Install and start the agent')
   .option('--port <port>', 'Port number', '3457')
+  .option('--tunnel <kind>', 'cloudflare or ngrok: expose publicly without Tailscale')
+  .option('--tunnel-domain <domain>', 'Static ngrok domain')
   .action((options) => {
     if (process.platform !== 'darwin') {
       console.error('web-service hanya untuk macOS (launchd).');
@@ -704,7 +744,7 @@ webService
   <key>Label</key><string>${SERVICE_LABEL}</string>
   <key>ProgramArguments</key><array>
     <string>${xmlEsc(process.execPath)}</string><string>${xmlEsc(cliPath)}</string>
-    <string>web</string><string>--port</string><string>${xmlEsc(String(options.port))}</string>
+    <string>web</string><string>--port</string><string>${xmlEsc(String(options.port))}</string>${options.tunnel ? `<string>--tunnel</string><string>${xmlEsc(String(options.tunnel))}</string>` : ''}${options.tunnelDomain ? `<string>--tunnel-domain</string><string>${xmlEsc(String(options.tunnelDomain))}</string>` : ''}
   </array>
   <key>WorkingDirectory</key><string>${xmlEsc(os.homedir())}</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEsc(pathEnv)}</string><key>HOME</key><string>${xmlEsc(os.homedir())}</string></dict>
