@@ -218,10 +218,33 @@ export function transcriptPath(id: string): string | null {
   const { cwd, created, cid, rid } = sessionInfo(id);
   const dir = path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
   if (cid && fs.existsSync(path.join(dir, cid + '.jsonl'))) return path.join(dir, cid + '.jsonl');
+  if (cid) return null; // fresh session: transcript appears at its own id once Claude writes the first line
+  // A resumed session keeps writing to its own transcript: prefer it once it was touched after we started.
+  if (rid) {
+    try {
+      const rp = path.join(dir, rid + '.jsonl');
+      if (fs.statSync(rp).mtimeMs >= created - 2000) return rp;
+    } catch {
+      // resume may have forked into a new file; fall through
+    }
+  }
+  // Transcripts already owned by other live sessions in the same folder must not be claimed here.
+  const claimed = new Set<string>();
+  for (const s of listLive()) {
+    if (s.id === id) continue;
+    try {
+      const o = sessionInfo(s.id);
+      if (o.cwd !== cwd) continue;
+      if (o.cid) claimed.add(o.cid + '.jsonl');
+      if (o.rid) claimed.add(o.rid + '.jsonl');
+    } catch {
+      // session vanished
+    }
+  }
   try {
     const newest = fs
       .readdirSync(dir)
-      .filter((f) => f.endsWith('.jsonl'))
+      .filter((f) => f.endsWith('.jsonl') && !claimed.has(f))
       .map((f) => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs }))
       .filter((x) => x.m >= created - 2000)
       .sort((a, b) => b.m - a.m)[0];
