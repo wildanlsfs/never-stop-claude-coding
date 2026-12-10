@@ -117,8 +117,9 @@ export class HistoryIndex {
     if (size === d.offset) return;
     let added = '';
     let consumed = d.offset;
+    const stream = fs.createReadStream(file, { start: d.offset, encoding: 'utf8' });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
     try {
-      const rl = readline.createInterface({ input: fs.createReadStream(file, { start: d.offset, encoding: 'utf8' }), crlfDelay: Infinity });
       for await (const line of rl) {
         consumed += Buffer.byteLength(line) + 1;
         const m = extractText(line);
@@ -132,6 +133,9 @@ export class HistoryIndex {
       }
     } catch {
       return;
+    } finally {
+      rl.close();
+      stream.destroy();
     }
     d.offset = Math.min(consumed, size);
     d.text += added;

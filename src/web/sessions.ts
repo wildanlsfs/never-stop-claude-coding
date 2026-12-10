@@ -112,7 +112,8 @@ export function attachArgs(id: string): string[] {
 async function readMeta(file: string): Promise<{ cwd: string; title: string }> {
   let cwd = '';
   let title = '';
-  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }) });
+  const stream = fs.createReadStream(file, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream });
   let n = 0;
   for await (const line of rl) {
     if (++n > 60) break;
@@ -130,6 +131,7 @@ async function readMeta(file: string): Promise<{ cwd: string; title: string }> {
     }
   }
   rl.close();
+  stream.destroy();
   return { cwd, title };
 }
 
