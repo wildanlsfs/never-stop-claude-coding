@@ -10,6 +10,8 @@ import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
 import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
+import { AccountManager } from '../accounts/manager.js';
+import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists } from './sessions.js';
 import { loadState, saveState } from './store.js';
@@ -112,7 +114,13 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.status(401).json({ error: 'kode kedaluwarsa atau sudah dipakai' });
   });
 
-  app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));
+  app.use(
+    express.static(path.join(__dirname, 'public'), {
+      index: 'index.html',
+      etag: true,
+      setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'), // always revalidate: updates reach the phone on next load
+    }),
+  );
   app.use('/vendor/xterm', express.static(path.join(projectRoot, 'node_modules/@xterm/xterm')));
   app.use('/vendor/xterm-fit', express.static(path.join(projectRoot, 'node_modules/@xterm/addon-fit')));
   app.use('/vendor/pdfjs', express.static(path.join(projectRoot, 'node_modules/pdfjs-dist/build')));
@@ -134,6 +142,69 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     state.devices = state.devices.filter((d) => d.hash.slice(0, 12) !== req.params.id);
     saveState(state);
     res.json({ ok: true });
+  });
+
+  // ---- pengaturan: akun Claude + provider/model fallback (tidak pernah mengirim token/API key ke browser) ----
+  const NAME_OK = /^[\w .-]{1,40}$/;
+  const settingsView = () => {
+    const store = AccountManager.loadStore();
+    const cfg = ConfigManager.loadConfig();
+    const now = Date.now();
+    return {
+      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooling: a.cooldownUntil && a.cooldownUntil > now ? Math.ceil((a.cooldownUntil - now) / 1000) : 0 })),
+      fallback: { provider: cfg.fallback.provider, baseUrl: cfg.fallback.baseUrl, model: cfg.fallback.model, hasKey: Boolean(cfg.fallback.apiKey), enabled: cfg.fallback.enabled, forceFallback: cfg.fallback.forceFallback },
+      presets: Object.keys(PROVIDER_PRESETS),
+    };
+  };
+  api.get('/settings', (_req, res) => res.json(settingsView()));
+  api.post('/settings/accounts', (req, res) => {
+    const { name, token } = req.body ?? {};
+    if (typeof name !== 'string' || !NAME_OK.test(name.trim()) || typeof token !== 'string' || token.trim().length < 20) return res.status(400).json({ error: 'Nama atau token tidak valid' });
+    AccountManager.addAccount(name.trim(), token.trim());
+    res.json(settingsView());
+  });
+  api.post('/settings/accounts/default', (req, res) => {
+    try {
+      AccountManager.useAccount(String(req.body?.name ?? ''), true);
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  api.delete('/settings/accounts/:name', (req, res) => {
+    AccountManager.removeAccount(req.params.name);
+    res.json(settingsView());
+  });
+  api.put('/settings/fallback', (req, res) => {
+    const b = req.body ?? {};
+    try {
+      if (typeof b.preset === 'string') ConfigManager.applyPreset(b.preset);
+      const f: Record<string, unknown> = {};
+      if (typeof b.baseUrl === 'string' && /^https?:\/\//.test(b.baseUrl.trim())) f.baseUrl = b.baseUrl.trim();
+      if (typeof b.model === 'string' && b.model.trim()) f.model = b.model.trim();
+      if (typeof b.apiKey === 'string' && b.apiKey.trim()) f.apiKey = b.apiKey.trim();
+      if (typeof b.enabled === 'boolean') f.enabled = b.enabled;
+      if (typeof b.forceFallback === 'boolean') f.forceFallback = b.forceFallback;
+      if (Object.keys(f).length) ConfigManager.saveConfig({ fallback: f as any });
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.get('/settings/models', async (_req, res) => {
+    const cfg = ConfigManager.loadConfig();
+    try {
+      const r = await fetch(`${normalizeOpenAIBaseUrl(cfg.fallback.baseUrl)}/models`, {
+        headers: cfg.fallback.apiKey ? { Authorization: `Bearer ${cfg.fallback.apiKey}` } : {},
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) return res.status(502).json({ error: `Provider menjawab HTTP ${r.status}` });
+      const d: any = await r.json();
+      const list: any[] = d.data || d.models || (Array.isArray(d) ? d : []);
+      res.json({ current: cfg.fallback.model, models: list.map((m) => String(m.id || m.name || m)).sort() });
+    } catch (e: any) {
+      res.status(502).json({ error: `Tidak bisa mengambil daftar model: ${e.message}` });
+    }
   });
 
   api.get('/workspaces', (_req, res) => res.json(state.workspaces));

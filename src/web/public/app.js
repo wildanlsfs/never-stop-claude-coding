@@ -132,6 +132,7 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=home]')) return showTab('home');
   if (t.closest('[data-act=pair]')) return showPair();
   if (t.closest('[data-act=notify]')) return toggleNotify();
+  if (t.closest('[data-act=settings]')) return settingsTab();
   if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
   if (t.dataset.rm !== undefined) {
     const w = state.ws[t.dataset.rm];
@@ -341,7 +342,7 @@ function buildChat(id, pane, getStatus, send) {
     <div class="tray" hidden></div>
     <div class="composer"><button class="clip" data-attach="1" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎</button><input type="file" multiple hidden><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
-    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button></div>`;
+    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
@@ -451,6 +452,7 @@ function buildChat(id, pane, getStatus, send) {
     if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
     if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
+    if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
     const q = t.dataset.q; if (!q) return;
     if (q.startsWith('/')) return submit(q);
     await api(`/sessions/${id}/keys`, 'POST', { keys: [q] }); toast(q === 'Escape' ? 'Esc dikirim' : 'Terkirim');
@@ -476,6 +478,7 @@ function termTab(id, title) {
       seg.querySelectorAll('[data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
       updateKeys(); if (m === 'term') { sendSize(); if (!coarse) term.focus(); } else if (!coarse) chat.focus();
     };
+    pane.addEventListener('gototerm', () => setMode('term'));
     seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
 
     let fontSize = store.get('font', coarse ? 13 : 14);
@@ -705,6 +708,70 @@ async function showPair() {
     } catch { closePair(); }
   };
   clearInterval(pairTimer); pairTimer = setInterval(tick, 1500); tick();
+}
+
+
+// ---------- pengaturan: akun & model ----------
+function settingsTab() {
+  openTab('settings', '⚙ Akun & Model', (pane) => {
+    const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
+    let data = null, models = null, modelErr = '', q = '';
+    const load = async () => { data = await json('/settings'); draw(); };
+    function draw() {
+      const f = data.fallback, kept = q;
+      box.innerHTML = `
+        <h2>Akun Claude</h2>
+        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
+        <div class="list2">${data.accounts.map((a) => `<div class="row2"><span class="dot ${a.cooling ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div><small>${a.cooling ? `cooldown ${a.cooling}s` : 'siap'}</small></div>${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
+        <details class="addacc"><summary>＋ Tambah akun</summary>
+          <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
+          <input type="text" id="accName" placeholder="Nama akun (mis. kantor)" autocapitalize="off"><input type="password" id="accTok" placeholder="Token (sk-ant-oat…)" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="primary" data-addacc="1">Simpan akun</button></details>
+
+        <h2>Provider fallback &amp; model</h2>
+        <div class="card" style="cursor:default">
+          <div class="h"><span>🔀</span><div class="grow">${esc(f.provider)} · <b>${esc(f.model)}</b></div></div>
+          <small>${esc(f.baseUrl)} · API key: ${f.hasKey ? 'tersimpan' : 'belum ada'}</small>
+          <label class="sw"><input type="checkbox" id="fbOn" ${f.enabled ? 'checked' : ''}> Fallback aktif saat semua akun kena batas</label>
+          <label class="sw"><input type="checkbox" id="fbForce" ${f.forceFallback ? 'checked' : ''}> Paksa selalu pakai fallback (abaikan akun Claude)</label>
+        </div>
+        <div class="empty">Preset cepat:</div>
+        <div class="hero">${data.presets.map((p) => `<button data-preset="${esc(p)}" ${p === f.provider ? 'class="primary"' : ''}>${esc(p)}</button>`).join('')}</div>
+        <details class="addacc"><summary>Ubah URL / API key</summary>
+          <input type="text" id="fbUrl" placeholder="Base URL" value="${esc(f.baseUrl)}" autocapitalize="off" spellcheck="false">
+          <input type="password" id="fbKey" placeholder="${f.hasKey ? 'API key baru (kosongkan = tidak diubah)' : 'API key'}" autocomplete="off" spellcheck="false">
+          <button class="primary" data-savefb="1">Simpan</button></details>
+
+        <h2>Pilih model</h2>
+        <div class="hero"><button data-loadmodels="1">${models ? '↻ Muat ulang daftar' : '⬇ Ambil daftar model dari provider'}</button></div>
+        ${modelErr ? `<div class="empty" style="color:var(--bad)">${esc(modelErr)}</div>` : ''}
+        ${models ? `<input type="text" id="mq" placeholder="Cari model… (${models.length})" value="${esc(kept)}" autocapitalize="off" spellcheck="false">
+          <div class="list2 mlist">${models.filter((m) => m.toLowerCase().includes(kept.toLowerCase())).slice(0, 150).map((m) => `<div class="row2 pick" data-model="${esc(m)}"><div class="grow t">${esc(m)}</div>${m === f.model ? '<span class="badge idle">dipakai</span>' : ''}</div>`).join('') || '<div class="empty">Tidak ada yang cocok.</div>'}</div>` : ''}
+        <div class="empty">Model berlaku untuk sesi baru. Sesi yang sedang berjalan: ketuk <b>/proxy-model</b> di chat.</div>`;
+      const mq = $('#mq', box); if (mq && kept) { mq.focus(); mq.setSelectionRange(kept.length, kept.length); }
+    }
+    box.addEventListener('input', (e) => { if (e.target.id === 'mq') { q = e.target.value; draw(); } });
+    box.addEventListener('change', async (e) => {
+      if (e.target.id === 'fbOn' || e.target.id === 'fbForce') {
+        const r = await api('/settings/fallback', 'PUT', e.target.id === 'fbOn' ? { enabled: e.target.checked } : { forceFallback: e.target.checked });
+        if (r.ok) { data = await r.json(); draw(); toast('Disimpan'); } else toast('Gagal menyimpan', true);
+      }
+    });
+    box.addEventListener('click', async (e) => {
+      const d = e.target.dataset; const put = async (body) => { const r = await api('/settings/fallback', 'PUT', body); const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Disimpan ✓'); };
+      if (d.def) { const r = await api('/settings/accounts/default', 'POST', { name: d.def }); if (r.ok) { data = await r.json(); draw(); toast(`Default: ${d.def}`); } }
+      else if (d.delacc) { if (await ask('Hapus akun?', `“${d.delacc}” dihapus dari daftar nscc. Login Claude CLI Anda tidak terpengaruh.`, 'Hapus')) { const r = await api('/settings/accounts/' + encodeURIComponent(d.delacc), 'DELETE'); data = await r.json(); draw(); } }
+      else if (d.addacc) {
+        const r = await api('/settings/accounts', 'POST', { name: $('#accName', box).value, token: $('#accTok', box).value });
+        const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Akun ditambahkan ✓');
+      }
+      else if (d.preset) { if (await ask('Ganti provider?', `Pakai preset “${d.preset}”. URL dan API key khusus Anda dipertahankan bila provider sama.`, 'Ganti')) { models = null; await put({ preset: d.preset }); } }
+      else if (d.savefb) { models = null; await put({ baseUrl: $('#fbUrl', box).value, apiKey: $('#fbKey', box).value }); }
+      else if (d.loadmodels) { modelErr = ''; const r = await api('/settings/models'); const j = await r.json(); if (!r.ok) { modelErr = j.error; models = null; } else models = j.models; draw(); }
+      else if (d.model || e.target.closest('[data-model]')) { const m = d.model || e.target.closest('[data-model]').dataset.model; await put({ model: m }); }
+    });
+    load().catch(() => {});
+  });
 }
 
 // ---------- login & start ----------

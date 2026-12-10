@@ -190,3 +190,18 @@ textarea.plain{flex:1;width:100%;border:0;background:var(--bg);color:var(--txt);
 .bubble.user .thumb{display:block;margin-top:6px}
 .bubble.user .thumb img{max-width:min(260px,100%);max-height:220px;border-radius:10px;display:block}
 .bubble.user .chip{display:inline-block;background:rgba(255,255,255,.18);border-radius:8px;padding:2px 8px;color:#fff;text-decoration:none}
+
+/* pengaturan */
+.settings{max-width:760px;margin:0 auto}
+.list2{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.row2{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:48px}
+.row2 .grow{flex:1;min-width:0}
+.row2 .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row2.pick{cursor:pointer}.row2.pick:hover{border-color:#34445c}
+.mlist{max-height:46vh;overflow:auto;-webkit-overflow-scrolling:touch}
+.addacc{margin:10px 0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+.addacc summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
+.addacc input{margin:8px 0}
+.sw{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin-top:8px}
+.sw input{margin-top:3px;width:18px;height:18px}
+#mq{margin:6px 0}
