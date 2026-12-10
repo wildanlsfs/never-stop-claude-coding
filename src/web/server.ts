@@ -1,0 +1,307 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import * as pty from 'node-pty';
+import QRCode from 'qrcode';
+import { WebSocketServer } from 'ws';
+import { spawnSync } from 'node:child_process';
+import { Pairings, deviceNameFromUA } from './pairing.js';
+import { listDir, mimeFor, resolveInside } from './files.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, sendKeys, sendText, sessionExists } from './sessions.js';
+import { loadState, saveState } from './store.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, '../..');
+const COOKIE = 'nscc_web';
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+function cookieOf(header: string | undefined): string {
+  const m = (header ?? '').split(/;\s*/).find((c) => c.startsWith(COOKIE + '='));
+  return m ? decodeURIComponent(m.slice(COOKIE.length + 1)) : '';
+}
+
+export async function startWebServer(opts: { port: number; host: string; publicUrl?: string }) {
+  const state = loadState();
+  const cliPath = path.join(projectRoot, 'dist/cli/index.js');
+  const roots = () => state.workspaces.map((w) => w.path);
+  const sha = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
+  const authed = (cookie: string | undefined) => {
+    const c = cookieOf(cookie);
+    if (!c) return false;
+    if (safeEqual(c, state.token)) return true;
+    const h = sha(c);
+    const d = state.devices.find((x) => safeEqual(x.hash, h));
+    if (d && Date.now() - d.last > 3_600_000) {
+      d.last = Date.now(); // coarse "last seen"
+      saveState(state);
+    }
+    return Boolean(d);
+  };
+  const pairings = new Pairings();
+
+  /** Public https base of this server as the phone sees it (Tailscale Serve), if known. */
+  function remoteBase(req?: Request): string | null {
+    if (opts.publicUrl) return opts.publicUrl.replace(/\/+$/, '');
+    try {
+      const out = spawnSync('tailscale', ['serve', 'status', '--json'], { encoding: 'utf8', timeout: 4000 }).stdout;
+      const key = Object.keys(JSON.parse(out || '{}').Web ?? {})[0];
+      if (key) return `https://${key.endsWith(':443') ? key.slice(0, -4) : key}`;
+    } catch {
+      // tailscale missing
+    }
+    const host = req?.headers.host;
+    if (host && !/^(localhost|127\.|\[::1\])/.test(host)) return `${req!.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${host}`;
+    return null;
+  }
+  async function createPairing(req?: Request) {
+    const base = remoteBase(req);
+    if (!base) return null;
+    const p = pairings.create();
+    const url = `${base}/#p=${p.code}`;
+    const svg = await QRCode.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'M', color: { dark: '#0d1117', light: '#ffffff' } });
+    return { id: p.id, url, svg, expires: p.expires, base };
+  }
+  function issueDevice(req: Request, res: Response, name?: string) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const cutoff = Date.now() - 90 * 86_400_000;
+    // keep the list tidy: drop devices unseen for 90 days, and keep a single "this laptop" entry
+    state.devices = state.devices.filter((d) => d.last > cutoff && !(name === 'Laptop ini' && d.name === 'Laptop ini'));
+    state.devices.push({ hash: sha(token), name: name || deviceNameFromUA(String(req.headers['user-agent'] ?? '')), created: Date.now(), last: Date.now() });
+    saveState(state);
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${secure}`);
+  }
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '5mb' }));
+
+  // Login: exchange the master token (or a one-time QR code) for a per-device HttpOnly cookie.
+  app.post('/auth', (req, res) => {
+    if (typeof req.body?.token === 'string' && safeEqual(req.body.token, state.token)) {
+      issueDevice(req, res);
+      return res.json({ ok: true });
+    }
+    res.status(401).json({ error: 'token salah' });
+  });
+  // Laptop convenience: a browser on this machine (Host=localhost, not via the Tailscale proxy) logs in without typing the token.
+  app.post('/auth/local', (req, res) => {
+    const host = String(req.headers.host ?? '');
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
+    const origin = req.headers.origin;
+    const sameOrigin = Boolean(origin) && new URL(String(origin)).host === host;
+    if (!local || !sameOrigin) return res.status(403).json({ error: 'hanya dari laptop ini' });
+    issueDevice(req, res, 'Laptop ini');
+    res.json({ ok: true });
+  });
+  app.post('/pair', (req, res) => {
+    const name = deviceNameFromUA(String(req.headers['user-agent'] ?? ''));
+    if (typeof req.body?.code === 'string' && pairings.consume(req.body.code, name)) {
+      issueDevice(req, res, name);
+      return res.json({ ok: true });
+    }
+    res.status(401).json({ error: 'kode kedaluwarsa atau sudah dipakai' });
+  });
+
+  app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));
+  app.use('/vendor/xterm', express.static(path.join(projectRoot, 'node_modules/@xterm/xterm')));
+  app.use('/vendor/xterm-fit', express.static(path.join(projectRoot, 'node_modules/@xterm/addon-fit')));
+  app.use('/vendor/pdfjs', express.static(path.join(projectRoot, 'node_modules/pdfjs-dist/build')));
+  app.use('/vendor/monaco', express.static(path.join(projectRoot, 'node_modules/monaco-editor/min')));
+
+  const guard = (req: Request, res: Response, next: NextFunction) =>
+    authed(req.headers.cookie) ? next() : res.status(401).json({ error: 'unauthorized' });
+  const api = express.Router();
+  api.use(guard);
+
+  api.post('/pair/new', async (req, res) => {
+    const p = await createPairing(req);
+    if (!p) return res.status(409).json({ error: 'Alamat akses HP belum diketahui. Jalankan: tailscale serve --bg --https=8443 3457' });
+    res.json(p);
+  });
+  api.get('/pair/:id', (req, res) => res.json(pairings.status(req.params.id)));
+  api.get('/devices', (_req, res) => res.json(state.devices.map((d) => ({ id: d.hash.slice(0, 12), name: d.name, created: d.created, last: d.last }))));
+  api.delete('/devices/:id', (req, res) => {
+    state.devices = state.devices.filter((d) => d.hash.slice(0, 12) !== req.params.id);
+    saveState(state);
+    res.json({ ok: true });
+  });
+
+  api.get('/workspaces', (_req, res) => res.json(state.workspaces));
+  api.post('/workspaces', (req, res) => {
+    const p = String(req.body?.path ?? '');
+    if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) return res.status(400).json({ error: 'folder tidak ditemukan' });
+    const real = fs.realpathSync(p);
+    if (!state.workspaces.some((w) => w.path === real)) {
+      state.workspaces.push({ name: path.basename(real), path: real });
+      saveState(state);
+    }
+    res.json(state.workspaces);
+  });
+  api.delete('/workspaces', (req, res) => {
+    state.workspaces = state.workspaces.filter((w) => w.path !== req.body?.path);
+    saveState(state);
+    res.json(state.workspaces);
+  });
+
+  api.get('/sessions', (_req, res) => res.json(listLive()));
+  api.post('/sessions', (req, res) => {
+    const cwd = resolveInside(String(req.body?.cwd ?? ''), roots());
+    if (!cwd) return res.status(403).json({ error: 'folder bukan workspace' });
+    try {
+      res.json({ id: createSession(cwd, cliPath, req.body?.resume) });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+  api.delete('/sessions/:id', (req, res) => {
+    try {
+      killSession(req.params.id);
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  api.get('/sessions/:id/capture', (req, res) => {
+    try {
+      res.type('text/plain').send(capture(req.params.id));
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  api.get('/sessions/:id/chat', (req, res) => {
+    if (!sessionExists(req.params.id)) return res.status(404).json({ error: 'sesi tidak ada' });
+    const after = req.query.after !== undefined ? Number(req.query.after) : undefined;
+    const out = readChat(req.params.id, Number.isFinite(after) ? after : undefined);
+    res.json(out ?? { next: null, messages: [], pending: true });
+  });
+  api.post('/sessions/:id/input', async (req, res) => {
+    const text = req.body?.text;
+    if (!sessionExists(req.params.id) || typeof text !== 'string' || !text.length || text.length > 20000) return res.status(400).json({ error: 'input tidak valid' });
+    try {
+      await sendText(req.params.id, text, req.body?.enter !== false);
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+  api.post('/sessions/:id/keys', (req, res) => {
+    const keys = req.body?.keys;
+    if (!sessionExists(req.params.id) || !Array.isArray(keys) || keys.length > 10) return res.status(400).json({ error: 'input tidak valid' });
+    try {
+      sendKeys(req.params.id, keys.map(String));
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.post('/sessions/:id/bottom', (req, res) => {
+    try {
+      exitCopyMode(req.params.id);
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  // Folder picker for adding workspaces (directories only; the user already has shell access anyway).
+  api.get('/browse', (req, res) => {
+    const want = String(req.query.path || os.homedir());
+    try {
+      const dir = fs.realpathSync(want);
+      const dirs = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+        .map((e) => e.name)
+        .sort((a, b) => a.localeCompare(b));
+      res.json({ path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs });
+    } catch (e: any) {
+      res.status(400).json({ error: 'tidak bisa membuka folder' });
+    }
+  });
+  api.get('/history', async (_req, res) => res.json(await listHistory(state.hiddenHistory)));
+  api.delete('/history/:id', (req, res) => {
+    if (/^[A-Za-z0-9_-]+$/.test(req.params.id) && !state.hiddenHistory.includes(req.params.id)) {
+      state.hiddenHistory.push(req.params.id);
+      saveState(state);
+    }
+    res.json({ ok: true });
+  });
+
+  api.get('/tree', (req, res) => {
+    const dir = resolveInside(String(req.query.path ?? ''), roots());
+    if (!dir) return res.status(403).json({ error: 'di luar workspace' });
+    try {
+      res.json(listDir(dir));
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.get('/file', (req, res) => {
+    const f = resolveInside(String(req.query.path ?? ''), roots());
+    if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
+    const mime = mimeFor(f);
+    if (mime) {
+      res.setHeader('Content-Type', mime);
+      return fs.createReadStream(f).pipe(res);
+    }
+    if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar' });
+    res.type('text/plain').send(fs.readFileSync(f, 'utf8'));
+  });
+  api.put('/file', (req, res) => {
+    const f = resolveInside(String(req.body?.path ?? ''), roots());
+    if (!f || typeof req.body?.content !== 'string') return res.status(403).json({ error: 'ditolak' });
+    fs.writeFileSync(f, req.body.content);
+    res.json({ ok: true });
+  });
+  app.use('/api', api);
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '', 'http://x');
+    const origin = req.headers.origin;
+    const sameOrigin = !origin || new URL(origin).host === req.headers.host;
+    const id = url.searchParams.get('id') ?? '';
+    if (url.pathname !== '/ws' || !sameOrigin || !authed(req.headers.cookie) || !sessionExists(id)) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const term = pty.spawn('tmux', attachArgs(id), {
+        name: 'xterm-256color',
+        cols: 120,
+        rows: 32,
+        env: { ...process.env, TERM: 'xterm-256color' } as Record<string, string>,
+      });
+      term.onData((d) => ws.readyState === ws.OPEN && ws.send(d));
+      term.onExit(() => ws.close());
+      ws.on('message', (raw) => {
+        const msg = raw.toString();
+        if (msg.startsWith('\u0000')) {
+          try {
+            const { cols, rows } = JSON.parse(msg.slice(1));
+            if (cols > 0 && rows > 0) term.resize(Math.floor(cols), Math.floor(rows));
+          } catch {
+            // ignore bad resize
+          }
+        } else {
+          term.write(msg);
+        }
+      });
+      ws.on('close', () => term.kill()); // detaches only; the tmux session keeps running
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(opts.port, opts.host, resolve));
+  return { token: state.token, port: opts.port, host: opts.host, createPairing: () => createPairing() };
+}

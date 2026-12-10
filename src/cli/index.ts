@@ -628,4 +628,126 @@ program
     await server.listen(port);
   });
 
+// Web UI (sessions, files, editor, viewers; reachable from phone via Tailscale)
+program
+  .command('web')
+  .description('Run the nscc web UI (multi-folder sessions, editor, viewers, mobile access)')
+  .option('--port <port>', 'Port number', '3457')
+  .option('--qr', 'Print a one-time pairing QR code in the terminal (scan with your phone)')
+  .option('--open', 'Open the UI as a standalone app window (Chrome app mode)')
+  .option('--url <url>', 'Public URL phones should use (default: detected from tailscale serve)')
+  .option('--host <host>', 'Bind address (default 127.0.0.1; use `tailscale serve` for remote access)', '127.0.0.1')
+  .action(async (options) => {
+    const { startWebServer } = await import('../web/server.js');
+    const { token, port, host, createPairing } = await startWebServer({ port: parseInt(options.port, 10), host: options.host, publicUrl: options.url });
+    console.log(`nscc web: http://${host}:${port}`);
+    console.log(`Token: ${token}`);
+    let remote = '';
+    try {
+      const out = spawnSync('tailscale', ['serve', 'status', '--json'], { encoding: 'utf8', timeout: 4000 }).stdout;
+      const web = Object.keys(JSON.parse(out || '{}').Web ?? {})[0];
+      if (web) remote = `https://${web.endsWith(':443') ? web.slice(0, -4) : web}`;
+    } catch {
+      // tailscale not installed or serve not configured
+    }
+    if (remote) {
+      console.log(`Dari HP (Tailscale): ${remote}`);
+      console.log(`Login otomatis:      ${remote}/#t=${token}`);
+    } else {
+      console.log(`Akses dari HP: tailscale serve --bg ${port}`);
+    }
+    if (options.qr) {
+      const p = await createPairing();
+      if (!p) console.log('QR: alamat akses HP belum diketahui (atur tailscale serve atau --url).');
+      else {
+        const QR = (await import('qrcode')).default;
+        console.log(await QR.toString(p.url, { type: 'terminal', small: true }));
+        console.log('Scan dengan kamera HP. Berlaku 5 menit dan hanya sekali pakai.');
+      }
+    }
+    if (options.open) {
+      const local = `http://127.0.0.1:${port}/#t=${token}`;
+      const chrome = '/Applications/Google Chrome.app';
+      if (process.platform === 'darwin' && fs.existsSync(chrome)) spawn('open', ['-na', 'Google Chrome', '--args', `--app=${local}`], { stdio: 'ignore', detached: true }).unref();
+      else spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [local], { stdio: 'ignore', detached: true }).unref();
+    }
+  });
+
+// Run `nscc web` automatically at login (macOS launchd)
+const webService = program.command('web-service').description('Manage the launchd agent that keeps `nscc web` running (macOS)');
+const SERVICE_LABEL = 'com.nscc.web';
+const servicePlist = path.join(os.homedir(), 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`);
+const xmlEsc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+webService
+  .command('install')
+  .description('Install and start the agent')
+  .option('--port <port>', 'Port number', '3457')
+  .action((options) => {
+    if (process.platform !== 'darwin') {
+      console.error('web-service hanya untuk macOS (launchd).');
+      process.exit(1);
+    }
+    const cliPath = path.join(projectRoot, 'dist/cli/index.js');
+    if (!fs.existsSync(cliPath)) {
+      console.error('dist/ belum ada. Jalankan `npm run build` dulu.');
+      process.exit(1);
+    }
+    // launchd starts with a minimal PATH; make sure tmux, claude and node resolve.
+    const pathEnv = Array.from(new Set([path.dirname(process.execPath), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin', ...(process.env.PATH ?? '').split(':')])).filter(Boolean).join(':');
+    const logFile = path.join(os.homedir(), '.nscc', 'web.log');
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.mkdirSync(path.dirname(servicePlist), { recursive: true });
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${SERVICE_LABEL}</string>
+  <key>ProgramArguments</key><array>
+    <string>${xmlEsc(process.execPath)}</string><string>${xmlEsc(cliPath)}</string>
+    <string>web</string><string>--port</string><string>${xmlEsc(String(options.port))}</string>
+  </array>
+  <key>WorkingDirectory</key><string>${xmlEsc(os.homedir())}</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEsc(pathEnv)}</string><key>HOME</key><string>${xmlEsc(os.homedir())}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>${xmlEsc(logFile)}</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(logFile)}</string>
+</dict></plist>
+`;
+    fs.writeFileSync(servicePlist, plist);
+    const uid = String(process.getuid?.() ?? 501);
+    spawnSync('launchctl', ['bootout', `gui/${uid}/${SERVICE_LABEL}`], { stdio: 'ignore' });
+    const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, servicePlist], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      console.error(`Gagal memuat agent: ${r.stderr || r.stdout}`);
+      process.exit(1);
+    }
+    console.log(`✅ Terpasang: ${servicePlist}`);
+    console.log(`   nscc web akan hidup otomatis saat login. Log: ${logFile}`);
+    console.log('   Catatan: Mac yang tidur tetap menghentikan akses dari HP (gunakan `caffeinate` atau atur Energy).');
+  });
+
+webService
+  .command('uninstall')
+  .description('Stop and remove the agent')
+  .action(() => {
+    const uid = String(process.getuid?.() ?? 501);
+    spawnSync('launchctl', ['bootout', `gui/${uid}/${SERVICE_LABEL}`], { stdio: 'ignore' });
+    if (fs.existsSync(servicePlist)) fs.unlinkSync(servicePlist);
+    console.log('✅ Agent dihapus.');
+  });
+
+webService
+  .command('status')
+  .description('Show whether the agent is loaded')
+  .action(() => {
+    const uid = String(process.getuid?.() ?? 501);
+    const r = spawnSync('launchctl', ['print', `gui/${uid}/${SERVICE_LABEL}`], { encoding: 'utf8' });
+    if (r.status !== 0) return console.log('Tidak terpasang.');
+    const state = /state = (\w+)/.exec(r.stdout)?.[1] ?? '?';
+    const pid = /pid = (\d+)/.exec(r.stdout)?.[1];
+    console.log(`Terpasang. state=${state}${pid ? ` pid=${pid}` : ''}`);
+  });
+
 program.parse(process.argv);

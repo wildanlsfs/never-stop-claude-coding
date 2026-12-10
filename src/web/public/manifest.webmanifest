@@ -1,0 +1,10 @@
+{
+  "name": "nscc",
+  "short_name": "nscc",
+  "description": "Never Stop Claude Code — sesi, chat, berkas",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>nscc</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="login" hidden>
+  <form id="loginForm">
+    <h1>nscc</h1>
+    <p>Masukkan token dari <code>nscc web</code></p>
+    <input id="tok" type="password" autocomplete="current-password" placeholder="token" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button class="primary" type="submit">Masuk</button>
+    <div id="err"></div>
+  </form>
+</div>
+
+<div id="app">
+  <aside id="side">
+    <div class="side-head"><b>nscc</b><button class="icon" id="closeSide" aria-label="Tutup">✕</button></div>
+    <div class="side-body">
+      <button class="wide" data-act="home">🏠 Beranda</button>
+      <button class="wide" data-act="pair">📱 Hubungkan HP</button>
+      <button class="wide" data-act="notify" id="notifyBtn">🔕 Notifikasi: mati</button>
+      <h4>Sesi aktif</h4>
+      <div id="secLive"></div>
+      <h4>Workspace <button class="icon sm" id="addWs" aria-label="Tambah workspace">＋</button></h4>
+      <div id="secWs"></div>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+
+  <main id="main">
+    <header id="top">
+      <button class="icon" id="menu" aria-label="Menu">☰</button>
+      <div id="tabs" role="tablist"></div>
+    </header>
+    <div id="view"></div>
+    <div id="keys" hidden></div>
+  </main>
+</div>
+
+<div id="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toasts"></div>
+
+<script src="/vendor/xterm/lib/xterm.js"></script>
+<script src="/vendor/xterm-fit/lib/addon-fit.js"></script>
+<script src="/vendor/monaco/vs/loader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
