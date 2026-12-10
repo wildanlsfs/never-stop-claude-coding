@@ -316,3 +316,49 @@ export function sendKeys(id: string, keys: string[]): void {
   for (const k of keys) if (!KEYS.has(k)) throw new Error('key not allowed: ' + k);
   tmux(['send-keys', '-t', PREFIX + id, ...keys]);
 }
+
+export function sessionCwd(id: string): string | null {
+  if (!SAFE_ID.test(id)) return null;
+  try {
+    return sessionInfo(id).cwd || null;
+  } catch {
+    return null;
+  }
+}
+
+export const UPLOAD_DIR = '.nscc-uploads';
+const MAX_UPLOAD = 25 * 1024 * 1024;
+
+export function safeUploadName(raw: string): string {
+  const base = path.basename(String(raw || 'file')).normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-80);
+  return base || 'file';
+}
+
+/** Save an uploaded file inside the session folder and return its path relative to that folder. */
+export function saveUpload(id: string, name: string, data: Buffer): { rel: string; size: number } {
+  const cwd = sessionCwd(id);
+  if (!cwd) throw new Error('sesi tidak ditemukan');
+  if (!data.length) throw new Error('berkas kosong');
+  if (data.length > MAX_UPLOAD) throw new Error('berkas lebih dari 25 MB');
+  const dir = path.join(cwd, UPLOAD_DIR);
+  fs.mkdirSync(dir, { recursive: true });
+  // Keep uploads out of git without touching tracked files (local-only exclude).
+  try {
+    const ex = path.join(cwd, '.git', 'info', 'exclude');
+    if (fs.existsSync(path.join(cwd, '.git', 'info')) && !fs.readFileSync(ex, 'utf8').includes(UPLOAD_DIR)) fs.appendFileSync(ex, `\n${UPLOAD_DIR}/\n`);
+  } catch {
+    // not a git repo, or exclude missing
+  }
+  // Prune uploads older than 7 days.
+  for (const f of fs.readdirSync(dir)) {
+    try {
+      const fp = path.join(dir, f);
+      if (Date.now() - fs.statSync(fp).mtimeMs > 7 * 86_400_000) fs.unlinkSync(fp);
+    } catch {
+      // ignore
+    }
+  }
+  const file = `${Date.now().toString(36)}-${safeUploadName(name)}`;
+  fs.writeFileSync(path.join(dir, file), data, { mode: 0o600 });
+  return { rel: `${UPLOAD_DIR}/${file}`, size: data.length };
+}

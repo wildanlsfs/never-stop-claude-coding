@@ -11,7 +11,7 @@ import { WebSocketServer } from 'ws';
 import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
-import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, sendKeys, sendText, sessionExists } from './sessions.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists } from './sessions.js';
 import { loadState, saveState } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +83,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '5mb' }));
+  app.use((req, res, next) => (/\/upload$/.test(req.path) ? next() : express.json({ limit: '5mb' })(req, res, next)));
 
   // Login: exchange the master token (or a one-time QR code) for a per-device HttpOnly cookie.
   app.post('/auth', (req, res) => {
@@ -183,6 +183,15 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const after = req.query.after !== undefined ? Number(req.query.after) : undefined;
     const out = readChat(req.params.id, Number.isFinite(after) ? after : undefined);
     res.json(out ?? { next: null, messages: [], pending: true });
+  });
+  api.post('/sessions/:id/upload', express.raw({ type: () => true, limit: '26mb' }), (req, res) => {
+    if (!sessionExists(req.params.id)) return res.status(404).json({ error: 'sesi tidak ada' });
+    try {
+      const name = decodeURIComponent(String(req.query.name ?? 'file'));
+      res.json(saveUpload(req.params.id, name, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)));
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
   });
   api.post('/sessions/:id/input', async (req, res) => {
     const text = req.body?.text;

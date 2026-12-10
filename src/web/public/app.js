@@ -338,14 +338,26 @@ function buildChat(id, pane, getStatus, send) {
   box.innerHTML = `<div class="feed"><div class="msg">Memuat percakapan…</div></div>
     <button class="jump" hidden>⬇ <span></span></button>
     <div class="ask" hidden></div>
-    <div class="composer"><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="tray" hidden></div>
+    <div class="composer"><button class="clip" data-attach="1" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎</button><input type="file" multiple hidden><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="drop" hidden>Lepaskan untuk melampirkan</div>
     <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
   let run = null;
+  function decorate(el) {
+    const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return el;
+    el.querySelectorAll('.bubble.user').forEach((b) => {
+      b.innerHTML = b.innerHTML.replace(/@(\.nscc-uploads\/[\w.-]+)/g, (_, rel) => {
+        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(cwd + '/' + rel);
+        return /\.(png|jpe?g|gif|webp)$/i.test(rel) ? `<a class="thumb" href="${url}" target="_blank"><img src="${url}" alt="${esc(nm)}"></a>` : `<a class="chip" href="${url}" target="_blank">📄 ${esc(nm)}</a>`;
+      });
+    });
+    return el;
+  }
   function addMsg(m) {
-    if (!m.blocks.every((b) => b.t === 'tool' || b.t === 'result')) { run = null; return feed.append(renderMsg(m)); }
+    if (!m.blocks.every((b) => b.t === 'tool' || b.t === 'result')) { run = null; return feed.append(decorate(renderMsg(m))); }
     if (!run) {
       const box = document.createElement('details'); box.className = 'group'; box.open = true;
       box.innerHTML = '<summary></summary><div></div>'; feed.append(box); run = { box, inner: box.lastChild, sum: box.firstChild, tools: 0, err: false, auto: true };
@@ -388,17 +400,55 @@ function buildChat(id, pane, getStatus, send) {
   }
   const loop = () => { if (closed) return; if (!document.hidden && !pane.hidden && box.offsetParent) poll(); timer = setTimeout(loop, getStatus() === 'idle' ? 2500 : 1200); };
   loop();
+  // ---- lampiran ----
+  const tray = $('.tray', box), fileIn = $('input[type=file]', box), drop = $('.drop', box);
+  const atts = []; // { name, rel, url, image, state: 'up'|'ok'|'err' }
+  const sizeTxt = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  function drawTray() {
+    tray.hidden = !atts.length;
+    tray.innerHTML = atts.map((a, i) => `<div class="att ${a.state}">${a.image ? `<img src="${a.url}" alt="">` : '<span class="ic">📄</span>'}<div class="nm">${esc(a.name)}<small>${a.state === 'up' ? 'mengunggah…' : a.state === 'err' ? esc(a.msg || 'gagal') : sizeTxt(a.size)}</small></div><button data-rmatt="${i}" aria-label="Hapus">✕</button></div>`).join('');
+  }
+  async function attach(files) {
+    for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) { toast(`${f.name || 'berkas'} lebih dari 25 MB`, true); continue; }
+      const name = f.name && f.name !== 'image.png' ? f.name : `${f.type.startsWith('image/') ? 'gambar' : 'berkas'}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg').split('+')[0]}`;
+      const a = { name, size: f.size, image: f.type.startsWith('image/'), url: f.type.startsWith('image/') ? URL.createObjectURL(f) : '', state: 'up' };
+      atts.push(a); drawTray();
+      try {
+        const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'gagal');
+        a.rel = j.rel; a.state = 'ok';
+      } catch (err) { a.state = 'err'; a.msg = err.message; }
+      drawTray();
+    }
+  }
   async function submit(text) {
-    text = text.trim(); if (!text) return;
-    const r = await api(`/sessions/${id}/input`, 'POST', { text });
+    text = text.trim();
+    if (atts.some((a) => a.state === 'up')) return toast('Tunggu unggahan selesai…');
+    const ok = atts.filter((a) => a.state === 'ok');
+    if (!text && !ok.length) return;
+    const refs = ok.map((a) => '@' + a.rel).join(' ');
+    const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
+    const r = await api(`/sessions/${id}/input`, 'POST', { text: full });
     if (!r.ok) return toast('Gagal mengirim', true);
+    atts.length = 0; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
   }
+  fileIn.addEventListener('change', () => { attach([...fileIn.files]); fileIn.value = ''; });
+  tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
+  ta.addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); attach(fs); } });
+  let dragN = 0;
+  box.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { dragN++; drop.hidden = false; } });
+  box.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; drop.hidden = true; } });
+  box.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
+  box.addEventListener('drop', (e) => { dragN = 0; drop.hidden = true; if (e.dataTransfer?.files?.length) { e.preventDefault(); attach([...e.dataTransfer.files]); } });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
     if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
     const q = t.dataset.q; if (!q) return;
