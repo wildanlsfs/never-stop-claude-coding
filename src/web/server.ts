@@ -405,7 +405,25 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const mime = mimeFor(f);
     if (mime) {
       res.setHeader('Content-Type', mime);
-      return fs.createReadStream(f).pipe(res);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const size = fs.statSync(f).size;
+      // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+      if (m && (m[1] || m[2])) {
+        let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+        let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+        start = Math.max(0, start);
+        end = Math.min(end, size - 1);
+        if (start > end || start >= size) {
+          res.setHeader('Content-Range', `bytes */${size}`);
+          return res.status(416).end();
+        }
+        res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+        res.setHeader('Content-Length', end - start + 1);
+        return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
+      }
+      res.setHeader('Content-Length', size);
+      return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
     }
     if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar' });
     res.type('text/plain').send(fs.readFileSync(f, 'utf8'));

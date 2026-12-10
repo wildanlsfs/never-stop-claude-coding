@@ -676,7 +676,7 @@ function buildDock(cwd, pane) {
     tree.hidden = true; prev.hidden = false; back.hidden = false; title.textContent = base(p);
     dockTarget = { show(key, ttl, build) {
       const holder = document.createElement('div'); holder.className = 'pane on'; prev.append(holder);
-      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄] /u, '')) };
+      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄🎬🎵] /u, '')) };
       const d = build(holder, entry); if (typeof d === 'function') entry.dispose = d;
       cur = { entry, dispose: () => entry.dispose() };
     } };
@@ -706,12 +706,14 @@ function textTab(id) {
 }
 
 // ---------- berkas: editor, gambar, PDF ----------
-const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : '·';
+const VIDEO_RE = /\.(mp4|m4v|mov|webm)$/i, AUDIO_RE = /\.(mp3|m4a|wav|ogg)$/i;
+const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : VIDEO_RE.test(n) ? '🎬' : AUDIO_RE.test(n) ? '🎵' : '·';
 const fileUrl = (p) => '/api/file?path=' + encodeURIComponent(p);
 function openFile(p) {
   const name = base(p);
   if (/\.(png|jpe?g|gif|webp|svg)$/i.test(p)) return imageTab(p, name);
   if (/\.pdf$/i.test(p)) return pdfTab(p, name);
+  if (VIDEO_RE.test(p) || AUDIO_RE.test(p)) return mediaTab(p, name, VIDEO_RE.test(p));
   editorTab(p, name);
 }
 function imageTab(p, name) {
@@ -720,6 +722,13 @@ function imageTab(p, name) {
     const box = $('.imgbox', pane); const img = $('img', pane);
     img.onerror = () => (box.innerHTML = '<div class="msg">Gagal memuat gambar.</div>');
     pane.onclick = (e) => { if (e.target.dataset.z || e.target === img) box.classList.toggle('actual'); };
+  });
+}
+function mediaTab(p, name, video) {
+  openTab('f:' + p, (video ? '🎬 ' : '🎵 ') + name, (pane) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(name)}</div><a class="sm dl" href="${fileUrl(p)}" download="${esc(name)}">Unduh</a></div><div class="mediabox"><${video ? 'video' : 'audio'} controls playsinline preload="metadata" src="${fileUrl(p)}"></${video ? 'video' : 'audio'}></div>`;
+    const el = $(video ? 'video' : 'audio', pane);
+    el.onerror = () => { $('.mediabox', pane).innerHTML = '<div class="msg">Format ini tidak bisa diputar di browser ini. Coba “Unduh”.</div>'; };
   });
 }
 function pdfTab(p, name) {
