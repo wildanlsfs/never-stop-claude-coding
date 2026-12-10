@@ -52,7 +52,12 @@ vv?.addEventListener('resize', fitViewport); vv?.addEventListener('scroll', fitV
 // ---------- tabs ----------
 const tabs = new Map();
 let current = null;
+let dockTarget = null; // bila terisi, berkas dibuka di panel kanan sesi, bukan sebagai tab
 function openTab(key, title, build, opts = {}) {
+  if (dockTarget) {
+    const d = dockTarget; dockTarget = null;
+    return d.show(key, title, build);
+  }
   if (tabs.has(key)) return showTab(key);
   const pane = document.createElement('div'); pane.className = 'pane'; $('#view').append(pane);
   const tab = document.createElement('div'); tab.className = 'tab'; tab.setAttribute('role', 'tab');
@@ -99,12 +104,7 @@ function renderLive() {
   box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
   for (const s of state.live) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
 }
-function renderWs() {
-  const keep = new Set([...document.querySelectorAll('#secWs .tree[data-expanded="1"]')].map((e) => e.dataset.i));
-  $('#secWs').innerHTML = state.ws.map((w, i) => `<div class="row" data-tree="${i}"><span>📁</span><div class="grow"><div class="t">${esc(w.name)}</div><small>${esc(w.path)}</small></div><button class="sm" data-new="${i}" title="Sesi baru">▶</button><button class="sm danger" data-rm="${i}" title="Hapus dari daftar">✕</button></div><div class="tree" data-i="${i}" hidden></div>`).join('') || '<div class="empty">Tambahkan folder dengan tombol ＋.</div>';
-  keep.forEach((i) => toggleTree(i, true));
-}
-async function fillTree(dir, box) {
+async function fillTree(dir, box, onFile) {
   const r = await api('/tree?path=' + encodeURIComponent(dir)); const items = await r.json();
   if (!Array.isArray(items)) { box.innerHTML = '<div class="empty">gagal</div>'; return; }
   box.innerHTML = '';
@@ -113,19 +113,13 @@ async function fillTree(dir, box) {
     const n = document.createElement('div'); n.className = 'n'; n.textContent = (it.dir ? '▸ ' : fileIcon(it.name) + ' ') + it.name;
     const kids = document.createElement('div'); kids.className = 'kids'; kids.hidden = true;
     n.onclick = async () => {
-      if (!it.dir) return openFile(full);
+      if (!it.dir) return onFile(full, n);
       kids.hidden = !kids.hidden; n.textContent = (kids.hidden ? '▸ ' : '▾ ') + it.name;
-      if (!kids.hidden && !kids.childElementCount) await fillTree(full, kids);
+      if (!kids.hidden && !kids.childElementCount) await fillTree(full, kids, onFile);
     };
     box.append(n, kids);
   }
   if (!items.length) box.innerHTML = '<div class="empty">kosong</div>';
-}
-function toggleTree(i, forceOpen) {
-  const box = $(`#secWs .tree[data-i="${i}"]`); if (!box) return;
-  const open = forceOpen ?? box.hidden;
-  box.hidden = !open; box.dataset.expanded = open ? '1' : '0';
-  if (open && !box.childElementCount) fillTree(state.ws[i].path, box);
 }
 $('#side').addEventListener('click', async (e) => {
   const t = e.target;
@@ -134,17 +128,22 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=reload]')) return hardReload();
   if (t.closest('[data-act=notify]')) return toggleNotify();
   if (t.closest('[data-act=settings]')) return settingsTab();
-  if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
-  if (t.dataset.rm !== undefined) {
-    const w = state.ws[t.dataset.rm];
-    if (await ask('Hapus workspace?', `${w.path}\n(Folder tidak dihapus, hanya dari daftar. Sesi yang berjalan tidak terpengaruh.)`, 'Hapus')) { state.ws = await json('/workspaces', 'DELETE', { path: w.path }); renderWs(); renderHome(); }
-    return;
-  }
-  const row = t.closest('[data-open],[data-tree]'); if (!row) return;
-  if (row.dataset.open) return openTerm(row.dataset.open);
-  if (row.dataset.tree !== undefined) toggleTree(row.dataset.tree);
+  if (t.closest('[data-act=newsess]')) return chooseFolder();
+  const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
 });
-$('#addWs').onclick = () => pickFolder();
+
+// pilih folder untuk sesi baru: workspace yang ada, atau folder lain
+function chooseFolder() {
+  closeSide();
+  sheet(`<h3>Sesi baru di folder…</h3><div class="list">${state.ws.map((w, i) => `<div class="row" data-new="${i}"><span>📁</span><div class="grow"><div class="t">${esc(w.name)}</div><small>${esc(w.path)}</small></div></div>`).join('') || '<div class="empty">Belum ada folder.</div>'}</div><div class="foot"><button data-c="1">Batal</button><button class="primary" data-other="1">Folder lain…</button></div>`, (sh) => {
+    sh.onclick = (e) => {
+      const r = e.target.closest('[data-new]');
+      if (r) { closeSheet(); return newSession(state.ws[r.dataset.new].path); }
+      if (e.target.dataset.c) return closeSheet();
+      if (e.target.dataset.other) { closeSheet(); pickFolder(); }
+    };
+  });
+}
 
 // ---------- workspace picker ----------
 async function pickFolder(start) {
@@ -160,7 +159,7 @@ async function pickFolder(start) {
         if (e.target.dataset.pick) {
           const r2 = await api('/workspaces', 'POST', { path: e.target.dataset.pick });
           if (!r2.ok) return toast((await r2.json()).error, true);
-          state.ws = await r2.json(); closeSheet(); renderWs(); renderHome(); toast('Workspace ditambahkan');
+          state.ws = await r2.json(); closeSheet(); renderHome(); toast('Folder ditambahkan'); newSession(e.target.dataset.pick);
         }
       };
     });
@@ -175,7 +174,7 @@ async function newSession(cwd, resume) {
     if (!(await ask('Folder belum jadi workspace', `${cwd}\nTambahkan sebagai workspace lalu lanjut?`, 'Tambahkan'))) return;
     const w = await api('/workspaces', 'POST', { path: cwd });
     if (!w.ok) return toast((await w.json()).error, true);
-    state.ws = await w.json(); renderWs();
+    state.ws = await w.json();
     r = await api('/sessions', 'POST', { cwd, resume });
   }
   const j = await r.json(); if (!r.ok) return toast(j.error || 'gagal membuat sesi', true);
@@ -251,11 +250,11 @@ function renderHome() {
   if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
   const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small><div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
-  const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button data-files="${i}">Berkas</button></div></div>`).join('');
+  const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small></div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
-    <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari workspace di bawah.</div>'}
-    <h2>Workspace</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada workspace. Tekan “Tambah folder”.</div>'}
+    <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
+    <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>
     <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
     <div id="hres">${histQuery ? '' : (hist || '<div class="empty">Belum ada riwayat.</div>')}</div>`;
@@ -274,7 +273,11 @@ function buildHome(pane) {
     const t = e.target;
     if (t.dataset.kill) return killSession(t.dataset.kill);
     if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
-    if (t.dataset.files !== undefined) { openSide(); const i = t.dataset.files; $(`#secWs [data-tree="${i}"]`)?.scrollIntoView(); toggleTree(i, true); return; }
+    if (t.dataset.rm !== undefined) {
+      const w = state.ws[t.dataset.rm];
+      if (await ask('Hapus folder dari daftar?', `${w.path}\n(Folder tidak dihapus, hanya dari daftar. Sesi yang berjalan tidak terpengaruh.)`, 'Hapus')) { state.ws = await json('/workspaces', 'DELETE', { path: w.path }); renderHome(); }
+      return;
+    }
     if (t.dataset.addws) return pickFolder();
     if (t.dataset.hide) { await api('/history/' + t.dataset.hide, 'DELETE'); state.hist = state.hist.filter((h) => h.id !== t.dataset.hide); return renderHome(); }
     const r = t.closest('[data-resume]'); if (r) return newSession(r.dataset.cwd, r.dataset.resume);
@@ -499,24 +502,29 @@ function buildChat(id, pane, getStatus, send) {
 
 function termTab(id, title) {
   openTab('t:' + id, title, (pane, entry) => {
+    const sess = state.live.find((x) => x.id === id);
+    pane.classList.add('split');
+    const main = document.createElement('div'); main.className = 'smain'; pane.append(main);
+    const dock = buildDock(sess?.cwd, pane);
+    pane.append(dock.resizer, dock.el);
     const wrap = document.createElement('div'); wrap.className = 'termwrap'; wrap.hidden = true;
     entry.mode = store.get('mode', 'chat');
     const seg = document.createElement('div'); seg.className = 'seg';
-    seg.innerHTML = '<button data-m="chat">💬 Chat</button><button data-m="term">⌨ Terminal</button><span class="grow"></span><button data-m="more" aria-label="Alat">⋯</button>';
+    seg.innerHTML = '<button data-m="chat">💬 Chat</button><button data-m="term">⌨ Terminal</button><span class="grow"></span><button data-m="files" title="Berkas &amp; pratinjau">📁 Berkas</button><button data-m="more" aria-label="Alat">⋯</button>';
     const chat = buildChat(id, pane, () => state.live.find((x) => x.id === id)?.status || 'idle', (d) => d);
-    pane.append(seg, chat.el);
+    main.append(seg, chat.el);
     const banner = document.createElement('div'); banner.className = 'conn'; banner.textContent = 'Menyambung ulang…'; banner.hidden = true;
     const fab = document.createElement('div'); fab.className = 'fab';
     fab.innerHTML = '<button data-f="bottom" title="Ke bawah">⬇</button><button data-f="tools" title="Alat">⋯</button>';
-    pane.append(banner, wrap, fab);
+    main.append(banner, wrap, fab);
     const setMode = (m) => {
       entry.mode = m; if (m === 'chat' || m === 'term') store.set('mode', m);
       chat.el.hidden = m !== 'chat'; wrap.hidden = m !== 'term'; fab.hidden = m !== 'term';
-      seg.querySelectorAll('[data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+      seg.querySelectorAll('[data-m]').forEach((b) => b.dataset.m !== 'files' && b.classList.toggle('on', b.dataset.m === m));
       updateKeys(); if (m === 'term') { sendSize(); if (!coarse) term.focus(); } else if (!coarse) chat.focus();
     };
     pane.addEventListener('gototerm', () => setMode('term'));
-    seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
+    seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'files') return dock.toggle(); if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
 
     let fontSize = store.get('font', coarse ? 13 : 14);
     const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#4c8dff', selectionBackground: '#33507a' } });
@@ -616,6 +624,44 @@ function termTab(id, title) {
     return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); term.dispose(); if (activeTerm === api_) activeTerm = null; };
   });
 }
+// Panel kanan tiap sesi: pohon berkas folder sesi + pratinjau (editor / gambar / PDF)
+function buildDock(cwd, pane) {
+  const el = document.createElement('aside'); el.className = 'dock';
+  el.innerHTML = `<div class="dhead"><button class="sm" data-d="back" hidden>←</button><div class="grow dtitle">${esc(cwd ? base(cwd) : 'Berkas')}</div><button class="sm" data-d="refresh" title="Muat ulang">↻</button><button class="sm" data-d="close" aria-label="Tutup panel">✕</button></div><div class="dtree"></div><div class="dprev" hidden></div>`;
+  const resizer = document.createElement('div'); resizer.className = 'resizer';
+  const tree = $('.dtree', el), prev = $('.dprev', el), back = $('[data-d=back]', el), title = $('.dtitle', el);
+  const saved = +store.get('dockw', 0); if (saved) el.style.width = saved + 'px';
+  let cur = null;
+  const loadTree = () => { if (!cwd) { tree.innerHTML = '<div class="empty">Folder sesi tidak diketahui.</div>'; return; } tree.innerHTML = '<div class="empty">Memuat…</div>'; fillTree(cwd, tree, (p, n) => { tree.querySelectorAll('.n.sel').forEach((x) => x.classList.remove('sel')); n.classList.add('sel'); open(p); }); };
+  async function clearPrev() {
+    if (!cur) return true;
+    if (cur.entry.dirty && !(await ask('Perubahan belum disimpan', 'Tutup berkas tanpa menyimpan?', 'Tutup'))) return false;
+    cur.dispose(); prev.innerHTML = ''; cur = null; return true;
+  }
+  async function open(p) {
+    if (!(await clearPrev())) return;
+    tree.hidden = true; prev.hidden = false; back.hidden = false; title.textContent = base(p);
+    dockTarget = { show(key, ttl, build) {
+      const holder = document.createElement('div'); holder.className = 'pane on'; prev.append(holder);
+      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄] /u, '')) };
+      const d = build(holder, entry); if (typeof d === 'function') entry.dispose = d;
+      cur = { entry, dispose: () => entry.dispose() };
+    } };
+    openFile(p); dockTarget = null;
+  }
+  async function showTree() { if (!(await clearPrev())) return; prev.hidden = true; tree.hidden = false; back.hidden = true; title.textContent = cwd ? base(cwd) : 'Berkas'; }
+  const setOpen = (v) => { pane.classList.toggle('dock-open', v); store.set('dockopen', v); if (v && !tree.childElementCount) loadTree(); pane.dispatchEvent(new Event('shown')); };
+  el.addEventListener('click', (e) => { const d = e.target.dataset.d; if (d === 'close') setOpen(false); else if (d === 'back') showTree(); else if (d === 'refresh') { if (prev.hidden) loadTree(); else if (cur) toast('Tutup berkas lalu buka lagi untuk memuat ulang'); } });
+  resizer.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); resizer.setPointerCapture(e.pointerId);
+    const move = (ev) => { const w = Math.max(280, Math.min(pane.clientWidth - 320, pane.getBoundingClientRect().right - ev.clientX)); el.style.width = w + 'px'; };
+    const up = () => { resizer.removeEventListener('pointermove', move); resizer.removeEventListener('pointerup', up); store.set('dockw', parseInt(el.style.width, 10) || 0); };
+    resizer.addEventListener('pointermove', move); resizer.addEventListener('pointerup', up);
+  });
+  if (store.get('dockopen', false) && innerWidth > 900) setOpen(true);
+  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')) };
+}
+
 function textTab(id) {
   openTab('x:' + id, '📋 teks ' + id.slice(0, 3), (pane) => {
     pane.innerHTML = '<div class="bar"><div class="grow">Layar sesi (400 baris terakhir) — tekan lama untuk memilih &amp; menyalin</div><button data-r="1">↻ Muat ulang</button></div><pre class="textview"></pre>';
@@ -844,7 +890,7 @@ async function start() {
   try {
     [state.ws, state.live, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/history')]);
   } catch { return; }
-  renderWs(); renderLive(); renderHome();
+  renderLive(); renderHome();
   pollers.forEach(clearInterval);
   pollers = [
     setInterval(() => { if ((!document.hidden || store.get('notify', false)) && $('#login').hidden) refreshLive().catch(() => {}); }, 4000),

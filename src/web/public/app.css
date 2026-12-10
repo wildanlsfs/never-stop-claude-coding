@@ -225,3 +225,25 @@ mark{background:#7a5b00;color:#fff;border-radius:3px;padding:0 1px}
 /* Lampiran: <label> membungkus input file (andal di browser HP); input disembunyikan secara visual, bukan display:none */
 .composer label.clip{display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;cursor:pointer;border:1px solid var(--line);user-select:none;-webkit-user-select:none}
 .composer label.clip input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
+
+/* sesi + panel berkas di kanan */
+.pane.split.on{flex-direction:row}
+.smain{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
+.dock{display:none;width:46%;min-width:280px;flex:none;flex-direction:column;background:var(--bg);border-left:1px solid var(--line);min-height:0}
+.pane.dock-open .dock{display:flex}
+.resizer{display:none;width:6px;margin-left:-3px;cursor:col-resize;flex:none;z-index:5;touch-action:none}
+.pane.dock-open .resizer{display:block}
+.resizer:hover{background:var(--acc);opacity:.5}
+.dhead{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.dtitle{font-size:13px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dtree{flex:1;overflow:auto;padding:6px;-webkit-overflow-scrolling:touch}
+.dtree .n{padding:7px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+.dtree .n:hover{background:var(--panel2)}
+.dtree .n.sel{background:var(--panel2);color:var(--acc)}
+.dtree .kids{margin-left:14px;border-left:1px solid var(--line);padding-left:4px}
+.dprev{flex:1;min-height:0;position:relative}
+@media(max-width:900px){
+  .pane.dock-open .smain{display:none}
+  .pane.dock-open .dock{width:100%!important;border-left:0}
+  .resizer{display:none!important}
+}

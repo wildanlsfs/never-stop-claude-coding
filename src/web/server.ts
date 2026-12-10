@@ -177,7 +177,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   );
   app.use('/vendor/xterm', express.static(path.join(projectRoot, 'node_modules/@xterm/xterm')));
   app.use('/vendor/xterm-fit', express.static(path.join(projectRoot, 'node_modules/@xterm/addon-fit')));
-  app.use('/vendor/pdfjs', express.static(path.join(projectRoot, 'node_modules/pdfjs-dist/build')));
+  app.use('/vendor/pdfjs', express.static(path.join(projectRoot, 'node_modules/pdfjs-dist')));
   app.use('/vendor/monaco', express.static(path.join(projectRoot, 'node_modules/monaco-editor/min')));
 
   const guard = (req: Request, res: Response, next: NextFunction) =>
