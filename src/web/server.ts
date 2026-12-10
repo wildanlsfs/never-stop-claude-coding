@@ -138,7 +138,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
 
   // Version of the UI files, so an installed PWA can tell when an update is available.
-  app.get('/version', (_req, res) => {
+  const uiVersion = () => {
     const dir = path.join(__dirname, 'public');
     let v = 0;
     try {
@@ -146,9 +146,28 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     } catch {
       // ignore
     }
+    return v;
+  };
+  app.get('/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ v });
+    res.json({ v: uiVersion() });
   });
+  // index.html points at app.js/app.css with ?v=<version>. CDNs such as Cloudflare override Cache-Control for .js/.css
+  // (default 4h), so without a changing URL a phone keeps running the old UI after an update.
+  const serveIndex = (_req: Request, res: Response) => {
+    try {
+      const v = uiVersion();
+      const html = fs
+        .readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8')
+        .replace('href="app.css"', `href="app.css?v=${v}"`)
+        .replace('src="app.js"', `src="app.js?v=${v}"`);
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('html').send(html);
+    } catch {
+      res.status(500).send('UI belum dibuild. Jalankan npm run build.');
+    }
+  };
+  app.get(['/', '/index.html'], serveIndex);
   app.use(
     express.static(path.join(__dirname, 'public'), {
       index: 'index.html',
