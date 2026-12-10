@@ -193,6 +193,10 @@ export interface ChatMsg {
   role: 'user' | 'assistant';
   ts: string;
   blocks: ChatBlock[];
+  /** User message waiting in Claude Code's queue (sent while it was busy). */
+  queued?: boolean;
+  /** The queued message was withdrawn before delivery. */
+  cancel?: boolean;
 }
 
 function sessionInfo(id: string) {
@@ -235,7 +239,19 @@ function toolSummary(input: any): string {
   return typeof v === 'string' ? v.slice(0, 160) : '';
 }
 
-function simplify(j: any): ChatMsg | null {
+export function simplify(j: any): ChatMsg | null {
+  // Messages typed while Claude is working: enqueue -> (absorbed as a queued_command attachment | dequeued | removed)
+  if (j?.type === 'queue-operation' && typeof j.content === 'string' && j.content.trim() && !j.content.trimStart().startsWith('<')) {
+    if (j.operation === 'enqueue') return { id: 'q:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], queued: true };
+    if (j.operation === 'popAll' || (j.operation === 'remove' && !j.reason)) return { id: 'c:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], cancel: true };
+    return null;
+  }
+  if (j?.type === 'attachment' && j.attachment?.type === 'queued_command') {
+    const a = j.attachment;
+    const text = typeof a.prompt === 'string' ? a.prompt : '';
+    if (!text.trim() || text.trimStart().startsWith('<') || (a.origin?.kind && a.origin.kind !== 'human')) return null;
+    return { id: j.uuid ?? 'a:' + (a.timestamp ?? ''), role: 'user', ts: a.timestamp ?? j.timestamp ?? '', blocks: [{ t: 'text', text }] };
+  }
   if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain || j.isMeta) return null;
   const c = j.message?.content;
   const blocks: ChatBlock[] = [];

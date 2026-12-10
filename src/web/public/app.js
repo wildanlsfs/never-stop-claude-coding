@@ -380,7 +380,19 @@ function buildChat(id, pane, getStatus, send) {
     });
     return el;
   }
+  // Pesan yang masih antre di Claude Code (dikirim saat Claude sibuk): tampil sebagai gelembung "antre" sampai terserap.
+  const queuedEls = [];
+  const textOf = (m) => m.blocks.map((b) => b.text || '').join('\n').trim();
+  function dropQueued(text) { const i = queuedEls.findIndex((q) => q.text === text); if (i >= 0) { queuedEls[i].el.remove(); queuedEls.splice(i, 1); } }
   function addMsg(m) {
+    if (m.cancel) { dropQueued(textOf(m)); return; }
+    if (m.queued) {
+      run = null;
+      const el = decorate(renderMsg(m)); el.classList.add('queued');
+      el.insertAdjacentHTML('beforeend', '<div class="qnote">⏳ Antre · dikirim setelah Claude selesai langkah ini <button class="qcancel" data-qcancel="1">Batalkan</button></div>');
+      feed.append(el); queuedEls.push({ text: textOf(m), el }); return;
+    }
+    if (m.role === 'user') dropQueued(textOf(m));
     if (!m.blocks.every((b) => b.t === 'tool' || b.t === 'result')) { run = null; return feed.append(decorate(renderMsg(m))); }
     if (!run) {
       const box = document.createElement('details'); box.className = 'group'; box.open = true;
@@ -403,7 +415,7 @@ function buildChat(id, pane, getStatus, send) {
       const r = await api(`/sessions/${id}/chat` + (next != null ? `?after=${next}` : '')); const d = await r.json();
       if (d.pending) { if (empty) feed.innerHTML = '<div class="msg">Belum ada percakapan. Ketik pesan pertama di bawah.</div>'; }
       else {
-        if (d.reset) { feed.innerHTML = ''; empty = true; run = null; }
+        if (d.reset) { feed.innerHTML = ''; empty = true; run = null; queuedEls.length = 0; }
         if (d.messages.length) { if (empty) { feed.innerHTML = ''; empty = false; } for (const m of d.messages) { addMsg(m); if (!stick && m.role === 'assistant') unseen++; } toBottom(); syncJump(); }
         else if (empty && next == null) feed.innerHTML = '<div class="msg">Belum ada percakapan. Ketik pesan pertama di bawah.</div>';
         next = d.next;
@@ -472,6 +484,7 @@ function buildChat(id, pane, getStatus, send) {
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
     if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
