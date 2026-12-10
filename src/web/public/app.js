@@ -363,7 +363,7 @@ function buildChat(id, pane, getStatus, send) {
     <button class="jump" hidden>⬇ <span></span></button>
     <div class="ask" hidden></div>
     <div class="tray" hidden></div>
-    <div class="composer"><button class="clip" data-attach="1" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎</button><input type="file" multiple hidden><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
     <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
@@ -471,7 +471,7 @@ function buildChat(id, pane, getStatus, send) {
     atts.length = 0; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
   }
-  fileIn.addEventListener('change', () => { attach([...fileIn.files]); fileIn.value = ''; });
+  fileIn.addEventListener('change', () => { const fs = [...fileIn.files]; if (!fs.length) return; toast(fs.length === 1 ? `Mengunggah ${fs[0].name || 'berkas'}…` : `Mengunggah ${fs.length} berkas…`); attach(fs); fileIn.value = ''; });
   tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
   ta.addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); attach(fs); } });
   let dragN = 0;
