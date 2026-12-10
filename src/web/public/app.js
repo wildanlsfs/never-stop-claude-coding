@@ -406,7 +406,42 @@ function buildChat(id, pane, getStatus, send) {
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
   let run = null;
+  // Path berkas di balasan Claude jadi tautan ke pratinjau panel kanan (hanya yang benar-benar ada di workspace).
+  const refCache = new Map();
+  const PATH_RE = /(?:~\/|\.{1,2}\/|\/)?[\w@+-][\w.@+-]*(?:\/[\w.@+-]+)+\/?|\b[\w@+-][\w.@+-]*\.(?:pdf|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|png|jpe?g|gif|webp|svg|md|txt|json|html?|css|js|mjs|ts|tsx|jsx|py|php|dart|sh|ya?ml|csv|sql|env)\b/g;
+  const looksPath = (t) => t.length < 300 && (t.includes('/') || /\.[A-Za-z0-9]{1,5}$/.test(t)) && !/^(https?:)?\/\//.test(t) && /^[~\/.\w@+-][\w.@+\/~-]*$/.test(t);
+  async function linkify(el) {
+    const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return;
+    const slots = [];
+    el.querySelectorAll('.bubble.assistant').forEach((b) => {
+      b.querySelectorAll('code').forEach((c) => { if (!c.closest('pre, a') && looksPath(c.textContent.trim())) slots.push({ node: c, text: c.textContent.trim() }); });
+      const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('pre, a, code, .fref') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+      for (let n; (n = w.nextNode());) { PATH_RE.lastIndex = 0; if (PATH_RE.test(n.nodeValue)) slots.push({ node: n }); }
+    });
+    if (!slots.length) return;
+    const want = new Set();
+    for (const s of slots) { if (s.text) want.add(s.text); else for (const m of s.node.nodeValue.matchAll(PATH_RE)) want.add(m[0]); }
+    const need = [...want].filter((p) => !refCache.has(cwd + '\n' + p));
+    if (need.length) { try { const r = await json('/resolve', 'POST', { cwd, paths: need }); for (const p of need) refCache.set(cwd + '\n' + p, r[p] || null); } catch { return; } }
+    const info = (p) => refCache.get(cwd + '\n' + p);
+    const mk = (text, r, tag) => { const a = document.createElement(tag); a.className = 'fref'; a.dataset.p = r.abs; a.dataset.dir = r.dir ? '1' : ''; a.textContent = text; a.title = 'Buka pratinjau'; return a; };
+    for (const s of slots) {
+      if (!s.node.isConnected) continue;
+      if (s.text) { const r = info(s.text); if (r) s.node.replaceWith(mk(s.node.textContent, r, 'code')); continue; }
+      const val = s.node.nodeValue, frag = document.createDocumentFragment(); let last = 0, hit = false;
+      for (const m of val.matchAll(PATH_RE)) {
+        const r = info(m[0]); if (!r) continue;
+        hit = true; frag.append(val.slice(last, m.index), mk(m[0], r, 'span')); last = m.index + m[0].length;
+      }
+      if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
+    }
+  }
+  feed.addEventListener('click', (e) => {
+    const a = e.target.closest('.fref'); if (!a) return;
+    e.preventDefault(); pane._dock?.open(a.dataset.p, !!a.dataset.dir);
+  });
   function decorate(el) {
+    linkify(el).catch(() => {});
     const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return el;
     el.querySelectorAll('.bubble.user').forEach((b) => {
       b.innerHTML = b.innerHTML.replace(/@(\.nscc-uploads\/[\w.-]+)/g, (_, rel) => {
@@ -538,7 +573,7 @@ function termTab(id, title) {
     const sess = state.live.find((x) => x.id === id);
     pane.classList.add('split');
     const main = document.createElement('div'); main.className = 'smain'; pane.append(main);
-    const dock = buildDock(sess?.cwd, pane);
+    const dock = buildDock(sess?.cwd, pane); pane._dock = dock;
     pane.append(dock.resizer, dock.el);
     const wrap = document.createElement('div'); wrap.className = 'termwrap'; wrap.hidden = true;
     entry.mode = store.get('mode', 'chat');
@@ -692,7 +727,12 @@ function buildDock(cwd, pane) {
     resizer.addEventListener('pointermove', move); resizer.addEventListener('pointerup', up);
   });
   if (store.get('dockopen', false) && innerWidth > 900) setOpen(true);
-  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')) };
+  const openPath = async (p, isDir) => {
+    setOpen(true);
+    if (isDir) { if (!(await clearPrev())) return; prev.hidden = true; tree.hidden = false; back.hidden = true; title.textContent = base(p); tree.innerHTML = '<div class="empty">Memuat…</div>'; fillTree(p, tree, (q, n) => { tree.querySelectorAll('.n.sel').forEach((x) => x.classList.remove('sel')); n.classList.add('sel'); open(q); }); return; }
+    open(p);
+  };
+  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')), open: openPath };
 }
 
 function textTab(id) {
