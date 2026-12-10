@@ -638,7 +638,8 @@ program
   .option('--url <url>', 'Public URL phones should use (default: detected from tailscale serve)')
   .option('--host <host>', 'Bind address (default 127.0.0.1; use `tailscale serve` for remote access)', '127.0.0.1')
   .option('--tunnel <kind>', 'Expose publicly without Tailscale: cloudflare (quick tunnel) or ngrok')
-  .option('--tunnel-domain <domain>', 'Static ngrok domain (xxx.ngrok-free.app) so the URL never changes')
+  .option('--tunnel-domain <domain>', 'Fixed public hostname: ngrok static domain, or your own domain for a named Cloudflare tunnel')
+  .option('--tunnel-name <name>', 'Named Cloudflare tunnel to run (created with `cloudflared tunnel create`)', 'nscc')
   .action(async (options) => {
     const { startWebServer } = await import('../web/server.js');
     const { token, port, host, createPairing, setPublicUrl } = await startWebServer({ port: parseInt(options.port, 10), host: options.host, publicUrl: options.url });
@@ -653,7 +654,9 @@ program
       }
       const args =
         kind === 'cloudflare'
-          ? ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`]
+          ? options.tunnelDomain
+            ? ['tunnel', '--no-autoupdate', 'run', '--url', `http://127.0.0.1:${port}`, String(options.tunnelName)]
+            : ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`]
           : ['http', `127.0.0.1:${port}`, '--log', 'stdout', '--log-format', 'logfmt', ...(options.tunnelDomain ? [`--url=${options.tunnelDomain}`] : [])];
       const child = spawn(kind === 'cloudflare' ? 'cloudflared' : 'ngrok', args, { stdio: ['ignore', 'pipe', 'pipe'] });
       child.on('error', (e) => {
@@ -661,7 +664,7 @@ program
         process.exit(1);
       });
       process.on('exit', () => child.kill());
-      remote = await new Promise<string>((resolve) => {
+      remote = kind === 'cloudflare' && options.tunnelDomain ? `https://${String(options.tunnelDomain).replace(/^https?:\/\//, '')}` : await new Promise<string>((resolve) => {
         const timer = setTimeout(() => resolve(''), 30000);
         const onData = (d: Buffer) => {
           const m = kind === 'cloudflare' ? /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(String(d)) : /url=(https:\/\/\S+)/.exec(String(d));
@@ -722,7 +725,8 @@ webService
   .description('Install and start the agent')
   .option('--port <port>', 'Port number', '3457')
   .option('--tunnel <kind>', 'cloudflare or ngrok: expose publicly without Tailscale')
-  .option('--tunnel-domain <domain>', 'Static ngrok domain')
+  .option('--tunnel-domain <domain>', 'Fixed public hostname (ngrok static domain or your domain for a named Cloudflare tunnel)')
+  .option('--tunnel-name <name>', 'Named Cloudflare tunnel (default nscc)', 'nscc')
   .action((options) => {
     if (process.platform !== 'darwin') {
       console.error('web-service hanya untuk macOS (launchd).');
@@ -744,7 +748,7 @@ webService
   <key>Label</key><string>${SERVICE_LABEL}</string>
   <key>ProgramArguments</key><array>
     <string>${xmlEsc(process.execPath)}</string><string>${xmlEsc(cliPath)}</string>
-    <string>web</string><string>--port</string><string>${xmlEsc(String(options.port))}</string>${options.tunnel ? `<string>--tunnel</string><string>${xmlEsc(String(options.tunnel))}</string>` : ''}${options.tunnelDomain ? `<string>--tunnel-domain</string><string>${xmlEsc(String(options.tunnelDomain))}</string>` : ''}
+    <string>web</string><string>--port</string><string>${xmlEsc(String(options.port))}</string>${options.tunnel ? `<string>--tunnel</string><string>${xmlEsc(String(options.tunnel))}</string>` : ''}${options.tunnelDomain ? `<string>--tunnel-domain</string><string>${xmlEsc(String(options.tunnelDomain))}</string>` : ''}${options.tunnelDomain && options.tunnel === 'cloudflare' ? `<string>--tunnel-name</string><string>${xmlEsc(String(options.tunnelName))}</string>` : ''}
   </array>
   <key>WorkingDirectory</key><string>${xmlEsc(os.homedir())}</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEsc(pathEnv)}</string><key>HOME</key><string>${xmlEsc(os.homedir())}</string></dict>

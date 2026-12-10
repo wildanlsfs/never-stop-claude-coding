@@ -241,6 +241,95 @@ If a fallback model halts mid-task by returning a text summary instead of a tool
 
 ---
 
+## 🌐 Web UI (`nscc web`): sessions, chat, files, phone access
+
+`nscc web` starts a local web app (default `http://localhost:3457`) that manages many folders and Claude sessions in one place: live sessions (tmux-backed, they survive closing the browser), a chat view and a terminal view per session, history with full-text search, a file tree, code editor, image and PDF viewers, file/image attachments, and a settings page for accounts and fallback models. Every session runs through `nscc`, so account rotation and fallback still apply.
+
+```bash
+npm run build
+nscc web --open          # opens the app in its own window; no token needed on this machine
+nscc web-service install # optional: keep it running and start at login (macOS launchd)
+```
+
+Requirements: `tmux` and the `claude` CLI on PATH. On macOS, if sessions fail with `posix_spawnp failed`, run `chmod +x node_modules/node-pty/prebuilds/*/spawn-helper`.
+
+### Using it from your phone (pick one route)
+
+The server only listens on `127.0.0.1`. To reach it from another device you put a tunnel or VPN in front of it. Pairing is the same for every route: open **Hubungkan HP** in the sidebar and scan the one-time QR code (valid 5 minutes, single use), or open the printed link that ends in `#t=<token>`.
+
+| Route | Cost | Domain needed | Stable URL | Installable as PWA | Phone needs VPN app | Best for |
+|---|---|---|---|---|---|---|
+| **Cloudflare Tunnel (named)** | free + your domain | yes | yes | yes | no | daily use, the cleanest setup |
+| **Cloudflare quick tunnel** | free | no | no (changes on restart) | yes, but re-install after each change | no | trying it out |
+| **ngrok (free)** | free | no (1 free static domain) | yes | **no** (see note) | no | quick access in a browser tab |
+| **Tailscale** | free | no | yes | yes | **yes** | private access, nothing exposed to the internet |
+
+> **ngrok free plan and the PWA:** ngrok shows an interstitial warning page to browsers on free plans. Chrome's install check fetches `manifest.webmanifest`, the icon and `sw.js` without your approval cookie, receives that HTML page instead, and reports "this app cannot be installed". The site itself works fine in a tab (tap **Visit Site** once). A paid ngrok plan removes the page.
+
+#### A) Cloudflare Tunnel with your own domain (recommended)
+
+One-time setup. Your domain's DNS must be managed by Cloudflare (a free account is enough).
+
+1. Add the domain to Cloudflare and switch its nameservers at your registrar to the two Cloudflare gives you (dashboard → **Add a domain**; propagation can take from minutes to a day).
+2. Install and log in:
+   ```bash
+   brew install cloudflared      # other platforms: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+   cloudflared tunnel login      # pick your domain in the browser
+   ```
+3. Create the tunnel and point a hostname at it (replace the hostname with yours):
+   ```bash
+   cloudflared tunnel create nscc
+   cloudflared tunnel route dns nscc nscc.example.com
+   ```
+4. Run nscc through it:
+   ```bash
+   nscc web --tunnel cloudflare --tunnel-domain nscc.example.com --qr
+   # keep it running in the background and at login (macOS):
+   nscc web-service install --tunnel cloudflare --tunnel-domain nscc.example.com
+   ```
+   `--tunnel-name <name>` selects another tunnel if you did not call it `nscc`.
+
+Open `https://nscc.example.com` on the phone, scan the QR, then use the browser menu → **Install app**. HTTPS is handled by Cloudflare; no router ports are opened.
+
+Optional extra layer: in the Cloudflare Zero Trust dashboard, add an **Access** policy (email one-time PIN) in front of the hostname. Then a stranger cannot even reach the login screen.
+
+#### B) Cloudflare quick tunnel (no account, no domain)
+
+```bash
+nscc web --tunnel cloudflare --qr
+```
+Prints a random `https://<words>.trycloudflare.com` URL. It changes every time the command restarts, so an installed PWA stops working after a restart. Good for a first test; Cloudflare gives no uptime guarantee for quick tunnels.
+
+#### C) ngrok
+
+```bash
+brew install ngrok && ngrok config add-authtoken <your-token>   # token from dashboard.ngrok.com
+ngrok update                                                    # old agents are rejected by ngrok
+nscc web --tunnel ngrok --tunnel-domain <your-free-static-domain>.ngrok-free.dev --qr
+nscc web-service install --tunnel ngrok --tunnel-domain <your-free-static-domain>.ngrok-free.dev
+```
+Without `--tunnel-domain` ngrok assigns a random URL. Your free static domain is listed at dashboard.ngrok.com → **Domains**. See the PWA note above.
+
+#### D) Tailscale (private VPN, nothing public)
+
+Install Tailscale on the computer and the phone and sign in to the same account, then:
+```bash
+tailscale serve --bg --https=8443 3457    # use --https=443 if that port is free
+nscc web --qr                             # detects the tailscale serve address automatically
+```
+Enable **HTTPS certificates** once in the Tailscale admin console (DNS page). Do not use Funnel unless you want the app public. The phone must have the Tailscale VPN switched on to connect. Use `--url https://<machine>.<tailnet>.ts.net:8443` if the address is not detected.
+
+### Security when exposed to the internet
+
+- Treat the token in `~/.nscc/web.json` like a password: whoever holds it controls your terminals and files.
+- Every device gets its own revocable cookie (**Hubungkan HP** → device list). QR codes are one-time and expire in 5 minutes.
+- Login attempts are rate limited (8 failures per client address or 40 overall in 10 minutes, then HTTP 429).
+- The no-token "this laptop" login only works for direct `localhost` requests; anything that arrived through a proxy or tunnel (`X-Forwarded-*`, `CF-Connecting-IP`, and similar headers) must authenticate.
+- File access is restricted to the folders you added as workspaces.
+- Sleeping laptops drop the connection; use `caffeinate -s` or adjust Energy settings if you need it always on.
+
+---
+
 ## 🖥️ Platform Support
 
 `nscc` itself is a Node.js CLI and runs anywhere Node 18+ and the `claude` CLI run (macOS, Linux, Windows).
