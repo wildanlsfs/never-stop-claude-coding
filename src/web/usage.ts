@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 export interface UsageStats {
   model: string;
@@ -173,6 +175,27 @@ export function usageOf(file: string | null): UsageStats | null {
       tid: file.replace(/^.*\//, '').replace(/\.jsonl$/, ''),
       complete: e.offset >= size,
     };
+  } catch {
+    return null;
+  }
+}
+
+export interface AccountUsage {
+  /** Seconds since the status line last refreshed the numbers. */
+  age: number;
+  fiveHour: { pct: number; resetsAt: number } | null;
+  sevenDay: { pct: number; resetsAt: number } | null;
+}
+
+/** Subscription quota as cached by the Claude Code status line (null on API-key logins or when never written). */
+export function accountUsage(): AccountUsage | null {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'state', 'usage.json'), 'utf8'));
+    const win = (w: any) => (w && typeof w.used_percentage === 'number' ? { pct: w.used_percentage, resetsAt: Number(w.resets_at) * 1000 || 0 } : null);
+    const fiveHour = win(d.rate_limits?.five_hour);
+    const sevenDay = win(d.rate_limits?.seven_day);
+    if (!fiveHour && !sevenDay) return null;
+    return { age: Math.max(0, Math.round(Date.now() / 1000 - (Number(d.ts) || 0))), fiveHour, sevenDay };
   } catch {
     return null;
   }

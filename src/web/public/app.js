@@ -5,7 +5,7 @@ const coarse = matchMedia('(pointer:coarse)').matches;
 const base = (p) => p.split('/').filter(Boolean).pop() || p;
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('nscc.' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('nscc.' + k, JSON.stringify(v)) };
 
-const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {} } };
+const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {}, account: null } };
 
 // ---------- util ----------
 function toast(msg, err = false) {
@@ -249,7 +249,24 @@ const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 
 let statsBusy = false, statsAt = 0;
 async function refreshStats(force) {
   if (statsBusy || (!force && Date.now() - statsAt < 20000)) return; statsBusy = true; statsAt = Date.now();
-  try { state.stats = await json('/stats'); if (current === 'home') renderHome(); if (Object.values({ ...state.stats.live, ...state.stats.hist }).some((u) => !u.complete)) setTimeout(() => refreshStats(true), 3000); } catch {} finally { statsBusy = false; }
+  try { state.stats = await json('/stats'); state.stats.account ??= null; if (current === 'home') renderHome(); if (Object.values({ ...state.stats.live, ...state.stats.hist }).some((u) => !u.complete)) setTimeout(() => refreshStats(true), 3000); } catch {} finally { statsBusy = false; }
+}
+function until(ms) {
+  const m = Math.max(0, Math.round((ms - Date.now()) / 60000));
+  if (m < 60) return m + ' mnt';
+  if (m < 2880) return Math.floor(m / 60) + ' j ' + (m % 60) + ' mnt';
+  return Math.floor(m / 1440) + ' hr ' + Math.floor((m % 1440) / 60) + ' j';
+}
+function accountCard(a) {
+  if (!a) return '';
+  const one = (label, w) => {
+    if (!w) return '';
+    const pct = Math.min(100, Math.round(w.pct)), lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+    const reset = w.resetsAt && w.resetsAt > Date.now() ? 'reset ' + until(w.resetsAt) + ' lagi' : 'sudah reset';
+    return `<div class="stat"><div class="srow"><span>${label} <b>${pct}%</b> terpakai</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div><div class="srow dim"><span>${reset}</span></div></div>`;
+  };
+  const stale = a.age > 900 ? `<small class="stale">data ${Math.round(a.age / 60)} mnt lalu (diperbarui saat ada sesi Claude yang aktif)</small>` : '';
+  return `<h2>Akun Claude</h2><div class="card acct">${one('Batas 5 jam', a.fiveHour)}${one('Batas mingguan', a.sevenDay)}${stale}</div>`;
 }
 function statBar(u) {
   if (!u) return '<div class="stat none">belum ada data token</div>';
@@ -268,6 +285,7 @@ function renderHome() {
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+    ${accountCard(state.stats.account)}
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>

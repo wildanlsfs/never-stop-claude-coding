@@ -14,7 +14,7 @@ import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
-import { usageOf } from './usage.js';
+import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
 
@@ -374,7 +374,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       const u = usageOf(historyFile(h.id));
       if (u) hist[h.id] = u;
     }
-    res.json({ live, hist });
+    res.json({ live, hist, account: accountUsage() });
   });
   api.get('/history', async (_req, res) => res.json(await listHistory(state.hiddenHistory)));
   api.get('/history/search', async (req, res) => {

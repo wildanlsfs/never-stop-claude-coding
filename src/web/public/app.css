@@ -256,3 +256,4 @@ mark{background:#7a5b00;color:#fff;border-radius:3px;padding:0 1px}
 .srow{display:flex;justify-content:space-between;gap:8px;font-size:12px}
 .srow.dim{color:var(--dim)}
 .srow .warn{color:var(--warn)}.srow .bad{color:var(--bad)}.srow .ok{color:var(--ok)}
+.card.acct{cursor:default;gap:10px}.card.acct:hover{border-color:var(--line)}.stale{color:var(--warn)!important}
