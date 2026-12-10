@@ -279,28 +279,38 @@ function toolSummary(input: any): string {
   return typeof v === 'string' ? v.slice(0, 160) : '';
 }
 
+/** Text of a real user message, or null for system-injected ones (they start with a tag such as <system-reminder>).
+ *  Pasted text arrives wrapped in <pasted_content ...>: keep it, drop only the wrapper. */
+function userText(raw: string): string | null {
+  const t = raw.replace(/<\/?pasted_content\b[^>]*>/g, '').trim();
+  if (!t || t.startsWith('<')) return null;
+  return t;
+}
+
 export function simplify(j: any): ChatMsg | null {
   // Messages typed while Claude is working: enqueue -> (absorbed as a queued_command attachment | dequeued | removed)
-  if (j?.type === 'queue-operation' && typeof j.content === 'string' && j.content.trim() && !j.content.trimStart().startsWith('<')) {
-    if (j.operation === 'enqueue') return { id: 'q:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], queued: true };
-    if (j.operation === 'popAll' || (j.operation === 'remove' && !j.reason)) return { id: 'c:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: j.content }], cancel: true };
+  if (j?.type === 'queue-operation' && typeof j.content === 'string' && userText(j.content)) {
+    const text = userText(j.content)!;
+    if (j.operation === 'enqueue') return { id: 'q:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text }], queued: true };
+    if (j.operation === 'popAll' || (j.operation === 'remove' && !j.reason)) return { id: 'c:' + (j.timestamp ?? ''), role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text }], cancel: true };
     return null;
   }
   if (j?.type === 'attachment' && j.attachment?.type === 'queued_command') {
     const a = j.attachment;
-    const text = typeof a.prompt === 'string' ? a.prompt : '';
-    if (!text.trim() || text.trimStart().startsWith('<') || (a.origin?.kind && a.origin.kind !== 'human')) return null;
+    const text = userText(typeof a.prompt === 'string' ? a.prompt : '');
+    if (!text || (a.origin?.kind && a.origin.kind !== 'human')) return null;
     return { id: j.uuid ?? 'a:' + (a.timestamp ?? ''), role: 'user', ts: a.timestamp ?? j.timestamp ?? '', blocks: [{ t: 'text', text }] };
   }
   if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain || j.isMeta) return null;
   const c = j.message?.content;
   const blocks: ChatBlock[] = [];
   if (typeof c === 'string') {
-    if (!c.trim() || c.trimStart().startsWith('<')) return null;
-    blocks.push({ t: 'text', text: c });
+    const t = j.type === 'user' ? userText(c) : c.trim() && !c.trimStart().startsWith('<') ? c : null;
+    if (!t) return null;
+    blocks.push({ t: 'text', text: t });
   } else if (Array.isArray(c)) {
     for (const p of c) {
-      if (p.type === 'text' && p.text?.trim() && !p.text.trimStart().startsWith('<')) blocks.push({ t: 'text', text: p.text });
+      if (p.type === 'text' && p.text?.trim() && (j.type === 'user' ? userText(p.text) : !p.text.trimStart().startsWith('<'))) blocks.push({ t: 'text', text: j.type === 'user' ? userText(p.text)! : p.text });
       else if (p.type === 'tool_use') {
         const b: ChatBlock = { t: 'tool', name: p.name, summary: toolSummary(p.input) };
         if (p.name === 'Edit' && typeof p.input?.old_string === 'string') {
