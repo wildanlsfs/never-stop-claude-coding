@@ -373,8 +373,32 @@ export async function sendText(id: string, text: string, enter = true): Promise<
   tmux(['set-buffer', '-b', 'nscc-in', '--', text]);
   tmux(['paste-buffer', '-p', '-d', '-b', 'nscc-in', '-t', PREFIX + id]); // bracketed paste keeps newlines as text
   if (enter) {
-    await new Promise((r) => setTimeout(r, 180));
-    tmux(['send-keys', '-t', PREFIX + id, 'Enter']);
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // Long pastes are collapsed by Claude Code into "[Pasted text #N +M lines]" and take a moment to process;
+    // an Enter that arrives too early is swallowed and the message just sits in the input box.
+    await wait(Math.min(1200, 180 + Math.floor(text.length / 40)));
+    for (let attempt = 0; attempt < 4; attempt++) {
+      tmux(['send-keys', '-t', PREFIX + id, 'Enter']);
+      await wait(450);
+      if (!stillInInput(id, text)) return;
+    }
+  }
+}
+
+/** True when the prompt box still holds the text we just pasted (i.e. Enter did not submit it). */
+function stillInInput(id: string, text: string): boolean {
+  try {
+    const lines = tmux(['capture-pane', '-p', '-t', PREFIX + id]).split('\n').filter((l) => l.trim());
+    const rule = /^[─━\-\s]{20,}$/;
+    // the prompt box sits between the last two horizontal rules, just above the status line
+    const ends = lines.map((l, i) => (rule.test(l) ? i : -1)).filter((i) => i >= 0);
+    if (ends.length < 2) return false;
+    const box = lines.slice(ends[ends.length - 2] + 1, ends[ends.length - 1]).join('\n');
+    if (/\[Pasted text #\d+/.test(box) || /\[Image #\d+/.test(box)) return true;
+    const probe = text.trim().split('\n').pop()!.trim().slice(0, 40);
+    return probe.length >= 6 && box.includes(probe);
+  } catch {
+    return false;
   }
 }
 
