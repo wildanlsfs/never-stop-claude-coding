@@ -3,6 +3,13 @@ import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { Logger } from '../utils/logger.js';
 
+/** "13:00" today, otherwise "Sen 13:00" – readable instead of a bare seconds counter. */
+function fmtClock(ms: number): string {
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+  return d.toDateString() === new Date().toDateString() ? hm : `${['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][d.getDay()]} ${hm}`;
+}
+
 export class SlashCommandHandler {
   private sessionModels: Map<string, string>;
   private sessionAccounts: Map<string, string>;
@@ -206,7 +213,7 @@ export class SlashCommandHandler {
       const lines = store.accounts.map((acc, idx) => {
         const activeTag = acc.name === sessionActive ? ' *(active)*' : '';
         const cooldownTag = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
+          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
           : '';
         return `${idx + 1}. \`${acc.name}\`${activeTag}${cooldownTag}`;
       });
@@ -256,7 +263,7 @@ export class SlashCommandHandler {
     return {
       items: store.accounts.map((acc) => {
         const cooling = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
+          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
           : '';
         return { id: acc.name, label: `${acc.name}${cooling}`, active: acc.name === sessionActive };
       }),

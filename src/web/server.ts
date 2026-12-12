@@ -206,7 +206,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const cfg = ConfigManager.loadConfig();
     const now = Date.now();
     return {
-      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooling: a.cooldownUntil && a.cooldownUntil > now ? Math.ceil((a.cooldownUntil - now) / 1000) : 0 })),
+      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
+      now,
       fallback: { provider: cfg.fallback.provider, baseUrl: cfg.fallback.baseUrl, model: cfg.fallback.model, hasKey: Boolean(cfg.fallback.apiKey), enabled: cfg.fallback.enabled, forceFallback: cfg.fallback.forceFallback },
       presets: Object.keys(PROVIDER_PRESETS),
     };

@@ -101,7 +101,7 @@ const labelFor = (s) => {
 };
 function renderLive() {
   const box = $('#secLive');
-  box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
+  box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi">✕</button></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
   for (const s of state.live) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
 }
 async function fillTree(dir, box, onFile) {
@@ -129,6 +129,7 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=notify]')) return toggleNotify();
   if (t.closest('[data-act=settings]')) return settingsTab();
   if (t.closest('[data-act=newsess]')) return chooseFolder();
+  const k = t.closest('[data-kill]'); if (k) return killSession(k.dataset.kill);
   const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
 });
 
@@ -257,6 +258,27 @@ function until(ms) {
   if (m < 2880) return Math.floor(m / 60) + ' j ' + (m % 60) + ' mnt';
   return Math.floor(m / 1440) + ' hr ' + Math.floor((m % 1440) / 60) + ' j';
 }
+const DAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+function clockAt(ms) {
+  const d = new Date(ms), n = new Date(), hm = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+  const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day0(d) - day0(n)) / 86400000);
+  return (diff === 0 ? 'hari ini' : diff === 1 ? 'besok' : DAYS[d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth() + 1)) + ' pukul ' + hm;
+}
+function countdown(ms) {
+  let t = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+  const d = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60, p = (x) => String(x).padStart(2, '0');
+  return d ? `${d}h ${h}j ${p(m)}m` : h ? `${h}j ${p(m)}m ${p(sec)}d` : `${p(m)}:${p(sec)}`;
+}
+// satu timer untuk semua hitung mundur di halaman: <span data-cd="epochMs" data-done="teks">
+setInterval(() => {
+  for (const el of document.querySelectorAll('[data-cd]')) {
+    const ms = Number(el.dataset.cd);
+    if (ms <= Date.now()) { if (el.dataset.done !== undefined && el.textContent !== el.dataset.done) { el.textContent = el.dataset.done; el.classList.add('ready'); el.dispatchEvent(new CustomEvent('cd-done', { bubbles: true })); } continue; }
+    el.textContent = countdown(ms);
+    el.classList.toggle('soon', ms - Date.now() < 60000);
+  }
+}, 1000);
 function accountCard(a) {
   if (!a) return '';
   const one = (label, w) => {
@@ -881,13 +903,27 @@ function settingsTab() {
   openTab('settings', '⚙ Akun & Model', (pane) => {
     const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
     let data = null, models = null, modelErr = '', q = '';
-    const load = async () => { data = await json('/settings'); draw(); };
+    const load = async () => { data = await json('/settings'); if (!(document.activeElement && box.contains(document.activeElement) && /INPUT|SUMMARY/.test(document.activeElement.tagName))) draw(); };
+    box.addEventListener('cd-done', () => setTimeout(load, 1500));
+    const poll = setInterval(() => { if (!box.isConnected) clearInterval(poll); else if (!document.hidden) load().catch(() => {}); }, 30000);
+    const winRow = (label, w) => {
+      if (!w) return `<div class="srow dim"><span>${label}: belum ada data</span></div>`;
+      const live = w.resetAt > Date.now(), pct = live ? Math.min(100, w.pct) : 0, lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+      return `<div class="srow"><span>${label} <b>${pct}%</b>${live ? '' : ' (sudah reset)'}</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>${live ? `<div class="srow dim"><span>reset ${clockAt(w.resetAt)}</span><span data-cd="${w.resetAt}" data-done="sudah reset">${countdown(w.resetAt)}</span></div>` : ''}`;
+    };
+    const accRow = (a) => {
+      const cool = a.cooldownUntil > Date.now(), L = a.limits;
+      return `<div class="row2 acc"><span class="dot ${cool ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div>
+        <small>${cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai'}</small>
+        ${L ? winRow('5 jam', L.fiveHour) + winRow('Mingguan', L.sevenDay) + `<small>data ${Math.max(1, Math.round((Date.now() - L.updatedAt) / 60000))} mnt lalu</small>` : '<small>Limit belum terbaca — muncul setelah akun ini dipakai sekali.</small>'}</div>
+        ${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`;
+    };
     function draw() {
       const f = data.fallback, kept = q;
       box.innerHTML = `
         <h2>Akun Claude</h2>
         <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
-        <div class="list2">${data.accounts.map((a) => `<div class="row2"><span class="dot ${a.cooling ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div><small>${a.cooling ? `cooldown ${a.cooling}s` : 'siap'}</small></div>${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
+        <div class="list2">${data.accounts.map(accRow).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
         <details class="addacc"><summary>＋ Tambah akun</summary>
           <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
           <input type="text" id="accName" placeholder="Nama akun (mis. kantor)" autocapitalize="off"><input type="password" id="accTok" placeholder="Token (sk-ant-oat…)" autocomplete="off" autocapitalize="off" spellcheck="false">

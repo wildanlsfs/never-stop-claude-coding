@@ -185,6 +185,7 @@ export class ProxyServer {
 
           if (upstreamResponse.ok) {
             Logger.log(`Upstream Anthropic HTTP ${upstreamResponse.status} OK (${Date.now() - startTime}ms)${currentAccount ? ` [account: ${currentAccount.name}]` : ''}`, isVerbose);
+            this.noteLimits(currentAccount?.name, upstreamResponse);
             await this.relayAnthropicResponse(req, res, upstreamResponse, 'Anthropic');
             return;
           }
@@ -218,11 +219,16 @@ export class ProxyServer {
             Logger.log(`⚠️ Anthropic returned HTTP ${upstreamResponse.status}${currentAccount ? ` on "${currentAccount.name}"` : ''}! Body: ${rateLimitBody} | Headers: ${JSON.stringify(rlHeaders)}`);
 
             while (currentAccount) {
+              const lim = AccountManager.parseLimits((n) => upstreamResponse.headers.get(n));
+              if (lim) AccountManager.recordLimits(currentAccount.name, lim);
+              // the window that actually rejected us decides when the account is usable again
+              const blocked = [lim?.fiveHour, lim?.sevenDay].filter((w) => w && (w.status === 'rejected' || w.pct >= 100)).map((w) => w!.resetAt);
               const nextAccount = AccountManager.markRateLimitedAndRotate(
                 currentAccount.name,
                 upstreamResponse.headers.get('retry-after'),
                 Date.now(),
-                sessionId === 'default'
+                sessionId === 'default',
+                blocked.length ? Math.max(...blocked) : undefined
               );
               if (!nextAccount) {
                 Logger.log('⚠️ All configured Claude accounts are unavailable — falling back to fallback provider');
@@ -234,6 +240,7 @@ export class ProxyServer {
               Logger.notify('nscc Account Switch', `Switched to Claude account: ${nextAccount.name}`);
 
               upstreamResponse = await this.forwardToAnthropic(req, nextAccount.token);
+              this.noteLimits(nextAccount.name, upstreamResponse);
               if (upstreamResponse.ok) {
                 Logger.log(`✅ Rotated Claude account "${nextAccount.name}" succeeded (HTTP ${upstreamResponse.status})`);
                 await this.relayAnthropicResponse(req, res, upstreamResponse, `Rotated account "${nextAccount.name}"`);
@@ -496,6 +503,11 @@ export class ProxyServer {
   private static readonly SKIP_FORWARD_HEADERS = new Set([
     'host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding',
   ]);
+
+  private noteLimits(name: string | undefined, r: globalThis.Response): void {
+    if (!name) return;
+    try { AccountManager.recordLimits(name, AccountManager.parseLimits((n) => r.headers.get(n))); } catch {}
+  }
 
   private async relayAnthropicResponse(
     req: Request,
