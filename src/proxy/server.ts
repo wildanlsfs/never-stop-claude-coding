@@ -25,7 +25,8 @@ export class ProxyServer {
   private sessionModels = new Map<string, string>();
   private lastClientModels = new Map<string, string>();
   private sessionAccounts = new Map<string, string>();
-  private slashCommands = new SlashCommandHandler(this.sessionModels, this.sessionAccounts);
+  private forcedSessions = new Set<string>();
+  private slashCommands = new SlashCommandHandler(this.sessionModels, this.sessionAccounts, this.forcedSessions);
 
   constructor() {
     this.app.use(express.json({ limit: '50mb' }));
@@ -97,6 +98,10 @@ export class ProxyServer {
         res.json({ text });
         return;
       }
+      if (command === 'proxy-force') {
+        res.json({ text: this.slashCommands.executeProxyForce(args, sessionId, config) });
+        return;
+      }
       if (command === 'proxy-account') {
         const text = this.slashCommands.executeProxyAccount(args, true, sessionId);
         res.json({ text });
@@ -162,6 +167,12 @@ export class ProxyServer {
         return;
       }
 
+      const proxyForceArg = this.slashCommands.extractCommandArg(lastUserMsg, 'proxy-force');
+      if (proxyForceArg !== null) {
+        this.slashCommands.handleProxyForce(req, res, proxyForceArg, sessionId, config);
+        return;
+      }
+
       const proxyAccountArg = this.slashCommands.extractCommandArg(lastUserMsg, 'proxy-account');
       if (proxyAccountArg !== null) {
         this.slashCommands.handleProxyAccount(req, res, proxyAccountArg, sessionId);
@@ -175,7 +186,7 @@ export class ProxyServer {
       }
 
       // Check if Direct Fallback Mode is forced (per-session via -f or globally in config)
-      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback);
+      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback || this.forcedSessions.has(sessionId));
 
       if (!isForceFallback) {
         // 1. Try Primary Upstream (Anthropic Direct API, with auto account rotation on rate limit / auth expiry)

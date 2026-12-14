@@ -423,7 +423,7 @@ function buildChat(id, pane, getStatus, send) {
     <div class="tray" hidden></div>
     <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
-    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button></div>`;
+    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button><button data-t="/proxy-force">🚨 /proxy-force</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.

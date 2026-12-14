@@ -136,6 +136,24 @@ async function runProxyAccount($, e) {
   return runCommand($, e, "proxy-account", "Switch active Claude account?", "Account");
 }
 
+async function runProxyForce($, e) {
+  const direct = String(e.args || "").trim();
+  try {
+    if (direct) {
+      const r = await call($, "proxy-force", { args: direct });
+      return { text: r.text || r.error || "No response from nscc proxy." };
+    }
+    const st = await call($, "proxy-force", { args: "status" });
+    const on = /: ON/.test(st.text || "");
+    const answer = String(await $.ui.ask((st.text || "") + "\n\nUbah?", { options: [on ? "Kembalikan normal (off)" : "Paksa 9Router (on)", "Batal"], header: "Force" })).trim();
+    if (/^Batal|Cancel/.test(answer)) return { text: st.text };
+    const r = await call($, "proxy-force", { args: /\(on\)/.test(answer) ? "on" : "off" });
+    return { text: r.text || r.error || "No response from nscc proxy." };
+  } catch (err) {
+    return { text: "Failed to contact nscc proxy: " + (err && err.message ? err.message : String(err)) };
+  }
+}
+
 export function register(on) {
   on("session.start", async ($, e, next) => {
     await $.command.register({
@@ -150,11 +168,18 @@ export function register(on) {
       argumentHint: "[account_name_or_number]",
       immediate: true,
     });
+    await $.command.register({
+      name: "proxy-force",
+      description: "Force this session straight to 9Router (on) or restore normal routing (off)",
+      argumentHint: "[on|off|status]",
+      immediate: true,
+    });
     return next(e);
   });
 
   on("command.run", { command: "proxy-model" }, runProxyModel);
   on("command.run", { command: "proxy-account" }, runProxyAccount);
+  on("command.run", { command: "proxy-force" }, runProxyForce);
 }
 `;
 
@@ -164,7 +189,7 @@ export function ensureClaudeSlashCommands(): void {
     //    our native type:"local" plugin commands (Claude Code refuses $.command.register if a
     //    user markdown command with the same name exists in ~/.claude/commands/).
     const commandsDir = path.join(os.homedir(), '.claude', 'commands');
-    for (const legacyFile of ['proxy-model.md', 'proxy-account.md']) {
+    for (const legacyFile of ['proxy-model.md', 'proxy-account.md', 'proxy-force.md']) {
       const p = path.join(commandsDir, legacyFile);
       if (fs.existsSync(p)) {
         try {
@@ -189,8 +214,8 @@ export function ensureClaudeSlashCommands(): void {
         content: JSON.stringify(
           {
             name: 'nscc',
-            version: '1.5.0',
-            description: 'Never Stop Claude Code local commands (/proxy-model, /proxy-account)',
+            version: '1.6.0',
+            description: 'Never Stop Claude Code local commands (/proxy-model, /proxy-account, /proxy-force)',
             author: { name: 'nscc' },
             license: 'MIT',
           },

@@ -14,10 +14,46 @@ export class SlashCommandHandler {
   private sessionModels: Map<string, string>;
   private sessionAccounts: Map<string, string>;
   private lastFetchedModels = new Map<string, string[]>();
+  /** Sessions switched to "fallback only" at runtime via /proxy-force (in memory: a proxy restart resets it). */
+  private forcedSessions: Set<string>;
 
-  constructor(sessionModels: Map<string, string>, sessionAccounts: Map<string, string> = new Map()) {
+  constructor(sessionModels: Map<string, string>, sessionAccounts: Map<string, string> = new Map(), forcedSessions: Set<string> = new Set()) {
     this.sessionModels = sessionModels;
     this.sessionAccounts = sessionAccounts;
+    this.forcedSessions = forcedSessions;
+  }
+
+  /** /proxy-force [on|off|status] — route this session straight to the fallback provider (9Router), reversible. */
+  public executeProxyForce(arg: string, sessionId: string, config: ReturnType<typeof ConfigManager.loadConfig>): string {
+    const a = arg.trim().toLowerCase();
+    const globalForce = Boolean(config.fallback.forceFallback);
+    const state = () =>
+      globalForce
+        ? 'ON (global force fallback aktif di config — matikan di tab Akun & Model)'
+        : this.forcedSessions.has(sessionId) ? 'ON (sesi ini langsung ke 9Router)' : 'OFF (Claude dulu, 9Router hanya saat batas)';
+    if (['on', '1', 'true', 'ya'].includes(a)) {
+      this.forcedSessions.add(sessionId);
+      Logger.log(`🚨 [/proxy-force] Session ${sessionId} forced to fallback`);
+      return `Force fallback: ${state()}\nKembalikan dengan: /proxy-force off`;
+    }
+    if (['off', '0', 'false', 'tidak'].includes(a)) {
+      this.forcedSessions.delete(sessionId);
+      Logger.log(`↩️ [/proxy-force] Session ${sessionId} back to normal routing`);
+      return `Force fallback: ${state()}`;
+    }
+    if (a === '' || a === 'toggle') {
+      if (a === 'toggle' || a === '') {
+        if (this.forcedSessions.has(sessionId)) this.forcedSessions.delete(sessionId); else this.forcedSessions.add(sessionId);
+      }
+      return `Force fallback: ${state()}\n(on / off / status untuk menentukan langsung)`;
+    }
+    if (a === 'status') return `Force fallback: ${state()}`;
+    return 'Pakai: /proxy-force on | off | status (tanpa argumen = bergantian)';
+  }
+
+  public handleProxyForce(req: Request, res: Response, arg: string, sessionId: string, config: ReturnType<typeof ConfigManager.loadConfig>): void {
+    const text = this.executeProxyForce(arg, sessionId, config);
+    this.sendSyntheticAnthropicReply(res, req.body.model || 'claude-3-5-sonnet-20241022', text, Boolean(req.body.stream));
   }
 
   public extractCommandArg(lastUserMsg: any, commandName: string): string | null {
@@ -77,7 +113,7 @@ export class SlashCommandHandler {
     if (!trimmed) return false;
     if (/^<local-command-caveat>[\s\S]*<\/local-command-caveat>$/i.test(trimmed)) return true;
     if (/^<local-command-stdout>[\s\S]*<\/local-command-stdout>$/i.test(trimmed)) return true;
-    if (/^<command-(?:name|message)>[\s\S]*?\/?proxy-(?:model|account)[\s\S]*<\/command-(?:name|message|args)>$/i.test(trimmed)) return true;
+    if (/^<command-(?:name|message)>[\s\S]*?\/?proxy-(?:model|account|force)[\s\S]*<\/command-(?:name|message|args)>$/i.test(trimmed)) return true;
     return false;
   }
 
@@ -85,7 +121,8 @@ export class SlashCommandHandler {
     if (!msg || msg.role !== 'user') return false;
     return (
       this.extractCommandArg(msg, 'proxy-model') !== null ||
-      this.extractCommandArg(msg, 'proxy-account') !== null
+      this.extractCommandArg(msg, 'proxy-account') !== null ||
+      this.extractCommandArg(msg, 'proxy-force') !== null
     );
   }
 
