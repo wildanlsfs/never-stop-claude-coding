@@ -195,7 +195,7 @@ export function exitCopyMode(id: string): void {
 
 // ---------- chat: transcript + input ----------
 export interface ChatBlock {
-  t: 'text' | 'tool' | 'result' | 'image' | 'local';
+  t: 'text' | 'tool' | 'result' | 'image' | 'local' | 'compact';
   text?: string;
   name?: string;
   summary?: string;
@@ -327,6 +327,12 @@ export function simplify(j: any): ChatMsg | null {
     const text = userText(typeof a.prompt === 'string' ? a.prompt : '');
     if (!text || (a.origin?.kind && a.origin.kind !== 'human')) return null;
     return { id: j.uuid ?? 'a:' + (a.timestamp ?? ''), role: 'user', ts: a.timestamp ?? j.timestamp ?? '', blocks: [{ t: 'text', text }] };
+  }
+  // Summary Claude Code writes after /compact (or auto-compact): collapse it to one marker, text kept for "show".
+  if (j?.type === 'user' && j.isCompactSummary) {
+    const c0 = j.message?.content;
+    const txt = typeof c0 === 'string' ? c0 : Array.isArray(c0) ? c0.filter((x: any) => x?.type === 'text').map((x: any) => x.text).join('\n') : '';
+    return { id: j.uuid ?? 'k:' + (j.timestamp ?? ''), role: 'assistant', ts: j.timestamp ?? '', blocks: [{ t: 'compact', text: txt.trim().slice(0, 12000) }] };
   }
   if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain || j.isMeta) return null;
   const c = j.message?.content;

@@ -440,6 +440,7 @@ function renderMsg(m) {
     flush();
     if (b.t === 'text') html += `<div class="bubble ${m.role}">${md(b.text)}</div>`;
     else if (b.t === 'image') html += `<div class="tool"><span>🖼 gambar</span></div>`;
+    else if (b.t === 'compact') html += `<details class="compact"><summary>🗜 Percakapan diringkas (compact) — ketuk untuk lihat ringkasan</summary><div class="cbody">${esc(b.text || '')}</div></details>`;
     else if (b.t === 'local') html += `<div class="local${b.err ? ' err' : ''}"><span>⎿</span><div>${esc(b.text || '')}</div></div>`;
   }
   flush();

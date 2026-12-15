@@ -14,3 +14,11 @@ describe('local slash commands in chat', () => {
     expect(simplify({ type: 'user', isMeta: true, message: { content: '<local-command-caveat>x</local-command-caveat>' } })).toBeNull();
   });
 });
+
+describe('compact summary', () => {
+  it('collapses to a single compact block instead of a long user message', () => {
+    const m = simplify({ type: 'user', isCompactSummary: true, uuid: 'k', timestamp: 't', message: { content: 'This session is being continued…' } });
+    expect(m?.blocks).toHaveLength(1);
+    expect(m?.blocks[0].t).toBe('compact');
+  });
+});

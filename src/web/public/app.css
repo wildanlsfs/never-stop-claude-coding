@@ -275,3 +275,7 @@ mark{background:#7a5b00;color:#fff;border-radius:3px;padding:0 1px}
 .bubble hr{border:0;border-top:1px solid var(--line);margin:8px 0}
 .local{display:flex;gap:8px;align-self:flex-start;max-width:min(92%,760px);color:var(--dim);font:12.5px/1.45 ui-monospace,Menlo,monospace;padding:2px 6px;white-space:pre-wrap;word-break:break-word}
 .local.err{color:var(--bad)}
+
+.compact{align-self:center;width:min(92%,760px);border:1px dashed var(--line);border-radius:10px;color:var(--dim);font-size:12.5px;padding:4px 10px}
+.compact summary{cursor:pointer;text-align:center;list-style:none}.compact summary::-webkit-details-marker{display:none}
+.compact .cbody{white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow:auto;margin-top:6px;padding-top:6px;border-top:1px solid var(--line);user-select:text}
