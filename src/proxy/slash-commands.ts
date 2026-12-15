@@ -117,6 +117,53 @@ export class SlashCommandHandler {
     return false;
   }
 
+  /**
+   * Anthropic only accepts a `system`-role entry in `messages` right before an assistant turn or at the end.
+   * Claude Code inserts such entries mid-conversation (e.g. "Environment update"); when one is followed by a
+   * user turn the whole request is rejected with HTTP 400. Fold those into the next user turn as a
+   * <system-reminder> block. Entries that are already valid (before an assistant / last / directive-only
+   * with empty content) are left alone.
+   */
+  public normalizeSystemMessages(messages: any[]): { messages: any[]; folded: number } {
+    if (!Array.isArray(messages) || !messages.some((m) => m?.role === 'system')) return { messages, folded: 0 };
+    const textOf = (c: any): string =>
+      typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n') : '';
+    const out: any[] = [];
+    let pending: string[] = [];
+    let folded = 0;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m?.role === 'system') {
+        let j = i + 1;
+        while (j < messages.length && messages[j]?.role === 'system') j++;
+        const next = messages[j];
+        const text = textOf(m.content).trim();
+        if (next?.role === 'user' && text) {
+          pending.push(text);
+          folded++;
+          continue;
+        }
+        if (next?.role === 'user' && !text && Array.isArray(m.content) && m.content.length === 0) {
+          out.push(m); // directive-only form is accepted anywhere
+          continue;
+        }
+        out.push(m);
+        continue;
+      }
+      if (m?.role === 'user' && pending.length) {
+        const blocks = pending.splice(0).map((t) => ({ type: 'text', text: `<system-reminder>\n${t}\n</system-reminder>` }));
+        const rest = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? m.content : [];
+        // tool_result blocks must stay first in a user turn, so reminders go after them
+        const results = rest.filter((b: any) => b?.type === 'tool_result');
+        const others = rest.filter((b: any) => b?.type !== 'tool_result');
+        out.push({ ...m, content: [...results, ...blocks, ...others] });
+        continue;
+      }
+      out.push(m);
+    }
+    return { messages: out, folded };
+  }
+
   public isSlashCommandMessage(msg: any): boolean {
     if (!msg || msg.role !== 'user') return false;
     return (

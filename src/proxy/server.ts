@@ -183,6 +183,11 @@ export class ProxyServer {
       // so they never enter subsequent turns' context.
       if (Array.isArray(req.body.messages)) {
         req.body.messages = this.slashCommands.sanitizeConversationHistory(req.body.messages);
+        const norm = this.slashCommands.normalizeSystemMessages(req.body.messages);
+        if (norm.folded) {
+          req.body.messages = norm.messages;
+          Logger.log(`🧩 [session ${sessionId}] folded ${norm.folded} mid-conversation system message(s) into user turns`);
+        }
       }
 
       // Check if Direct Fallback Mode is forced (per-session via -f or globally in config)
@@ -268,8 +273,19 @@ export class ProxyServer {
               currentAccount = nextAccount;
             }
           } else if (!upstreamResponse.ok) {
-            let errBody = '';
-            try { errBody = (await upstreamResponse.text()).slice(0, 300); } catch {}
+            let fullBody = '';
+            try { fullBody = await upstreamResponse.text(); } catch {}
+            const errBody = fullBody.slice(0, 300);
+            // A malformed/oversized request fails the same way anywhere — relay it instead of hanging on the fallback.
+            const structural = upstreamResponse.status === 400 && /"message":"(messages\.\d+:|prompt is too long)/.test(fullBody);
+            if (structural) {
+              const idx = Number(fullBody.match(/messages\.(\d+):/)?.[1]);
+              const msgs: any[] = Array.isArray(req.body?.messages) ? req.body.messages : [];
+              const around = Number.isFinite(idx) ? msgs.slice(Math.max(0, idx - 2), idx + 2).map((m, k) => `#${Math.max(0, idx - 2) + k}:${m?.role}`).join(' ') : '';
+              Logger.log(`⛔ [session ${sessionId}] Anthropic rejected the request structure (HTTP 400, ${msgs.length} msgs${around ? `, around: ${around}` : ''}) — relaying the error, NOT falling back: ${errBody}`);
+              res.status(400).type('application/json').send(fullBody);
+              return;
+            }
             Logger.log(`⚠️ Anthropic returned unexpected HTTP ${upstreamResponse.status} (not a rate limit) — falling back: ${errBody}`);
           }
         } catch (err: any) {
