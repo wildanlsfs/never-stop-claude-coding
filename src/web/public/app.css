@@ -264,3 +264,14 @@ mark{background:#7a5b00;color:#fff;border-radius:3px;padding:0 1px}
 .xkill:hover{color:var(--bad);border-color:var(--bad)}
 .row2.acc{align-items:flex-start}.row2.acc .sbar{margin:3px 0}.row2.acc small{white-space:normal}
 [data-cd]{font-variant-numeric:tabular-nums}[data-cd].soon{color:var(--warn);font-weight:600}[data-cd].ready{color:var(--ok)}
+
+.bubble .tbl{display:block;overflow-x:auto;white-space:normal;margin:6px 0;max-width:100%;-webkit-overflow-scrolling:touch}
+.bubble table{border-collapse:collapse;font-size:13px;min-width:max-content}
+.bubble th,.bubble td{border:1px solid var(--line);padding:5px 9px;vertical-align:top;text-align:left;white-space:normal}
+.bubble th{background:var(--panel2);font-weight:600;white-space:nowrap}
+.bubble tbody tr:nth-child(even) td{background:rgba(255,255,255,.03)}
+.bubble .h{display:inline-block;margin-top:4px}.bubble .h1{font-size:1.2em}.bubble .h2{font-size:1.1em}
+.bubble .quote{display:inline-block;border-left:3px solid var(--line);padding-left:8px;color:var(--dim)}
+.bubble hr{border:0;border-top:1px solid var(--line);margin:8px 0}
+.local{display:flex;gap:8px;align-self:flex-start;max-width:min(92%,760px);color:var(--dim);font:12.5px/1.45 ui-monospace,Menlo,monospace;padding:2px 6px;white-space:pre-wrap;word-break:break-word}
+.local.err{color:var(--bad)}

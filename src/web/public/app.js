@@ -374,13 +374,42 @@ function applyMods(d) {
 
 
 // ---------- chat ----------
+function mdInline(t) {
+  return esc(t).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+}
+const TBL_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const tblCells = (l) => { let t = l.trim(); if (t.startsWith('|')) t = t.slice(1); if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1); return t.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|')); };
+function mdText(seg) {
+  const lines = seg.split('\n'), out = []; let buf = [];
+  const flush = () => { if (buf.length) { out.push(buf.join('\n')); buf = []; } };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.includes('|') && i + 1 < lines.length && TBL_SEP.test(lines[i + 1]) && lines[i + 1].includes('-') && tblCells(l).length >= 2) {
+      const head = tblCells(l), al = tblCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
+      const rows = []; let k = i + 2;
+      while (k < lines.length && lines[k].includes('|') && lines[k].trim()) rows.push(tblCells(lines[k++]));
+      const cell = (tag, c, x) => `<${tag}${al[x] ? ` style="text-align:${al[x]}"` : ''}>${mdInline(c)}</${tag}>`;
+      flush();
+      out.push(`<div class="tbl"><table><thead><tr>${head.map((c, x) => cell('th', c, x)).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${head.map((_, x) => cell('td', r[x] ?? '', x)).join('')}</tr>`).join('')}</tbody></table></div>`);
+      i = k - 1; continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { buf.push('<hr>'); continue; }
+    const h = l.match(/^(#{1,6}) +(.+)$/); if (h) { buf.push(`<b class="h h${Math.min(h[1].length, 4)}">${mdInline(h[2])}</b>`); continue; }
+    const q = l.match(/^> ?(.*)$/); if (q) { buf.push(`<span class="quote">${mdInline(q[1])}</span>`); continue; }
+    const li = l.match(/^(\s*)[-*] (.+)$/); if (li) { buf.push(`${li[1]}• ${mdInline(li[2])}`); continue; }
+    buf.push(mdInline(l));
+  }
+  flush();
+  return out.join('\n').replace(/\n(<div class="tbl">)/g, '$1').replace(/(<\/table><\/div>)\n/g, '$1');
+}
 function md(src) {
   const parts = String(src).split(/```/);
   return parts.map((seg, i) => {
     if (i % 2) { const nl = seg.indexOf('\n'); return `<pre class="code">${esc(nl >= 0 ? seg.slice(nl + 1) : seg)}</pre>`; }
-    return esc(seg).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-      .replace(/^#{1,4} (.+)$/gm, '<b>$1</b>').replace(/^[-*] (.+)$/gm, '• $1')
-      .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    return mdText(seg);
   }).join('');
 }
 const TOOL_ICON = { Bash: '⌘', Read: '📖', Edit: '✏️', Write: '📝', Grep: '🔎', Glob: '🔎', WebFetch: '🌐', WebSearch: '🌐', Task: '🤖', Agent: '🤖' };
@@ -411,6 +440,7 @@ function renderMsg(m) {
     flush();
     if (b.t === 'text') html += `<div class="bubble ${m.role}">${md(b.text)}</div>`;
     else if (b.t === 'image') html += `<div class="tool"><span>🖼 gambar</span></div>`;
+    else if (b.t === 'local') html += `<div class="local${b.err ? ' err' : ''}"><span>⎿</span><div>${esc(b.text || '')}</div></div>`;
   }
   flush();
   el.innerHTML = html; return el;

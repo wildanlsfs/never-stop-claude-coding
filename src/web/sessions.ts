@@ -195,7 +195,7 @@ export function exitCopyMode(id: string): void {
 
 // ---------- chat: transcript + input ----------
 export interface ChatBlock {
-  t: 'text' | 'tool' | 'result' | 'image';
+  t: 'text' | 'tool' | 'result' | 'image' | 'local';
   text?: string;
   name?: string;
   summary?: string;
@@ -287,7 +287,34 @@ function userText(raw: string): string | null {
   return t;
 }
 
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/** Slash commands run locally in Claude Code (/proxy-force, /skills, /exit …) are stored as
+ *  <command-name>…</command-name> + <local-command-stdout>…</local-command-stdout>. The terminal shows
+ *  them, so the chat should too: the command as a user line, its output as a muted "⎿" block. */
+function localCommand(raw: string): { cmd?: string; out?: string; err?: boolean } | null {
+  const name = raw.match(/<command-name>\s*([^<]*?)\s*<\/command-name>/);
+  if (name) {
+    const args = (raw.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1] ?? '').trim();
+    return { cmd: (name[1].startsWith('/') ? name[1] : '/' + name[1]) + (args ? ' ' + args : '') };
+  }
+  const out = raw.match(/<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/);
+  if (out) {
+    const text = out[2].replace(ANSI, '').trim();
+    if (!text || text === '(no content)') return null;
+    return { out: text, err: out[1] === 'stderr' };
+  }
+  return null;
+}
+
 export function simplify(j: any): ChatMsg | null {
+  if (j?.type === 'system' && j.subtype === 'local_command' && typeof j.content === 'string') {
+    const lc = localCommand(j.content);
+    if (!lc) return null;
+    const id = j.uuid ?? 'l:' + (j.timestamp ?? '');
+    if (lc.cmd) return { id, role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: lc.cmd }] };
+    return { id, role: 'assistant', ts: j.timestamp ?? '', blocks: [{ t: 'local', text: lc.out!.slice(0, 4000), err: lc.err }] };
+  }
   // Messages typed while Claude is working: enqueue -> (absorbed as a queued_command attachment | dequeued | removed)
   if (j?.type === 'queue-operation' && typeof j.content === 'string' && userText(j.content)) {
     const text = userText(j.content)!;
@@ -304,6 +331,12 @@ export function simplify(j: any): ChatMsg | null {
   if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain || j.isMeta) return null;
   const c = j.message?.content;
   const blocks: ChatBlock[] = [];
+  if (j.type === 'user' && !j.isMeta) {
+    const raw = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x: any) => x?.type === 'text').map((x: any) => x.text).join('\n') : '';
+    const lc = raw.includes('<command-name>') || raw.includes('<local-command-std') ? localCommand(raw) : null;
+    if (lc?.cmd) return { id: j.uuid ?? '', role: 'user', ts: j.timestamp ?? '', blocks: [{ t: 'text', text: lc.cmd }] };
+    if (lc?.out) return { id: j.uuid ?? '', role: 'assistant', ts: j.timestamp ?? '', blocks: [{ t: 'local', text: lc.out.slice(0, 4000), err: lc.err }] };
+  }
   if (typeof c === 'string') {
     const t = j.type === 'user' ? userText(c) : c.trim() && !c.trimStart().startsWith('<') ? c : null;
     if (!t) return null;
