@@ -497,8 +497,8 @@ function buildChat(id, pane, getStatus, send) {
     linkify(el).catch(() => {});
     const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return el;
     el.querySelectorAll('.bubble.user').forEach((b) => {
-      b.innerHTML = b.innerHTML.replace(/@(\.nscc-uploads\/[\w.-]+)/g, (_, rel) => {
-        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(cwd + '/' + rel);
+      b.innerHTML = b.innerHTML.replace(/@(?:&quot;|")?((?:\/[^\n"<]*?)?\.nscc-uploads\/[\w.-]+)(?:&quot;|")?/g, (_, rel) => {
+        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(rel.startsWith('/') ? rel : cwd + '/' + rel);
         return /\.(png|jpe?g|gif|webp)$/i.test(rel) ? `<a class="thumb" href="${url}" target="_blank"><img src="${url}" alt="${esc(nm)}"></a>` : `<a class="chip" href="${url}" target="_blank">📄 ${esc(nm)}</a>`;
       });
     });
@@ -593,7 +593,7 @@ function buildChat(id, pane, getStatus, send) {
         const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'gagal');
-        a.rel = j.rel; a.state = 'ok';
+        a.rel = j.rel; a.abs = j.abs || j.rel; a.state = 'ok';
       } catch (err) { a.state = 'err'; a.msg = err.message; }
       drawTray();
     }
@@ -603,7 +603,8 @@ function buildChat(id, pane, getStatus, send) {
     if (atts.some((a) => a.state === 'up')) return toast('Tunggu unggahan selesai…');
     const ok = atts.filter((a) => a.state === 'ok');
     if (!text && !ok.length) return;
-    const refs = ok.map((a) => '@' + a.rel).join(' ');
+    // Path absolut: Claude bisa saja sudah pindah folder dari cwd awal sesi, jadi path relatif tidak ketemu.
+    const refs = ok.map((a) => (/\s/.test(a.abs) ? `@"${a.abs}"` : '@' + a.abs)).join(' ');
     const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
     const r = await api(`/sessions/${id}/input`, 'POST', { text: full });
     if (!r.ok) return toast('Gagal mengirim', true);

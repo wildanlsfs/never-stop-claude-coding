@@ -514,7 +514,7 @@ export function safeUploadName(raw: string): string {
 }
 
 /** Save an uploaded file inside the session folder and return its path relative to that folder. */
-export function saveUpload(id: string, name: string, data: Buffer): { rel: string; size: number } {
+export function saveUpload(id: string, name: string, data: Buffer): { rel: string; abs: string; size: number } {
   const cwd = sessionCwd(id);
   if (!cwd) throw new Error('sesi tidak ditemukan');
   if (!data.length) throw new Error('berkas kosong');
@@ -539,5 +539,5 @@ export function saveUpload(id: string, name: string, data: Buffer): { rel: strin
   }
   const file = `${Date.now().toString(36)}-${safeUploadName(name)}`;
   fs.writeFileSync(path.join(dir, file), data, { mode: 0o600 });
-  return { rel: `${UPLOAD_DIR}/${file}`, size: data.length };
+  return { rel: `${UPLOAD_DIR}/${file}`, abs: path.join(dir, file), size: data.length };
 }
