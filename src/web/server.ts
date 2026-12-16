@@ -13,7 +13,7 @@ import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
-import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
@@ -327,7 +327,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       await sendText(req.params.id, text, req.body?.enter !== false);
       res.json({ ok: true });
     } catch (e: any) {
-      res.status(/tepercaya/.test(e.message) ? 409 : 500).json({ error: e.message });
+      res.status(/dialog tepercaya/.test(e.message) ? 409 : 500).json({ error: e.message });
     }
   });
   api.post('/sessions/:id/keys', (req, res) => {
@@ -336,6 +336,15 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     try {
       sendKeys(req.params.id, keys.map(String));
       res.json({ ok: true });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.post('/sessions/:id/choose', (req, res) => {
+    const label = req.body?.label;
+    if (!sessionExists(req.params.id) || typeof label !== 'string' || !label.trim() || label.length > 120) return res.status(400).json({ error: 'input tidak valid' });
+    try {
+      res.json({ ok: chooseOption(req.params.id, label.trim()) });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }

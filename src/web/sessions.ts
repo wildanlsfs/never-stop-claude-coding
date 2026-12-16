@@ -31,8 +31,8 @@ function tmux(args: string[]): string {
 }
 
 /** Heuristic: look at the last visible lines of the pane to guess what Claude Code is doing. */
-/** Claude Code's first-run "do you trust this folder?" dialog; its default choice is "No, exit". */
-const TRUST_RE = /Is this a project you created or one you trust|Yes, I trust this folder/i;
+/** Claude Code's first-run dialogs ("trust this folder?", "new MCP server found"): their default is NOT "yes". */
+const TRUST_RE = /Is this a project you created or one you trust|Yes, I trust this folder|New MCP server[s]? found in this project|Use this (and all future )?MCP server|Continue without using this MCP server/i;
 export function trustPromptShowing(id: string): boolean {
   try {
     return TRUST_RE.test(tmux(['capture-pane', '-p', '-t', PREFIX + id]));
@@ -421,7 +421,7 @@ export function readChat(id: string, after?: number): { next: number; messages: 
 export async function sendText(id: string, text: string, enter = true): Promise<void> {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
   // Typing + Enter into the trust dialog would pick its default, "No, exit", and end the session.
-  if (trustPromptShowing(id)) throw new Error('Claude menunggu konfirmasi folder tepercaya. Pilih "Percayai folder ini" dulu.');
+  if (trustPromptShowing(id)) throw new Error('Claude menunggu jawaban atas dialog tepercaya (folder / MCP server). Pilih salah satu opsinya dulu.');
   tmux(['set-buffer', '-b', 'nscc-in', '--', text]);
   tmux(['paste-buffer', '-p', '-d', '-b', 'nscc-in', '-t', PREFIX + id]); // bracketed paste keeps newlines as text
   if (enter) {
@@ -455,6 +455,26 @@ function stillInInput(id: string, text: string): boolean {
 }
 
 const KEYS = new Set(['Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'BTab', 'C-c', 'C-d', 'C-l', 'C-x', 'C-s', '1', '2', '3', '4', '5', 'y', 'n']);
+/** Select an option of a Claude Code menu by (part of) its label: moves from the ❯ cursor, then Enter. */
+export function chooseOption(id: string, label: string): boolean {
+  if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  const lines = tmux(['capture-pane', '-p', '-t', PREFIX + id]).split('\n');
+  const opt = (l: string) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
+  const start = lines.findIndex((l) => /^\s*❯\s+\S/.test(l));
+  if (start < 0) return false;
+  // menu = the contiguous run of non-empty lines around the cursor line that look like options
+  let a = start, b = start;
+  while (a > 0 && lines[a - 1].trim() && !/^[─━]+$/.test(lines[a - 1].trim()) && /^\s{2,}\S/.test(lines[a - 1])) a--;
+  while (b + 1 < lines.length && lines[b + 1].trim() && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to/i.test(lines[b + 1])) b++;
+  const items = lines.slice(a, b + 1).map(opt);
+  const want = items.findIndex((t) => t.toLowerCase().includes(label.toLowerCase()));
+  if (want < 0) return false;
+  const delta = want - (start - a);
+  const keys = Array(Math.abs(delta)).fill(delta > 0 ? 'Down' : 'Up');
+  tmux(['send-keys', '-t', PREFIX + id, ...keys, 'Enter']);
+  return true;
+}
+
 export function sendKeys(id: string, keys: string[]): void {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
   for (const k of keys) if (!KEYS.has(k)) throw new Error('key not allowed: ' + k);
