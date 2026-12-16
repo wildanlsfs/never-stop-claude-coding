@@ -327,7 +327,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       await sendText(req.params.id, text, req.body?.enter !== false);
       res.json({ ok: true });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      res.status(/tepercaya/.test(e.message) ? 409 : 500).json({ error: e.message });
     }
   });
   api.post('/sessions/:id/keys', (req, res) => {

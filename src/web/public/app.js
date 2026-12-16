@@ -553,6 +553,9 @@ function buildChat(id, pane, getStatus, send) {
         const t = await (await api(`/sessions/${id}/capture`)).text();
         const tail = t.split('\n').filter((l) => l.trim()).slice(-12).join('\n');
         ask.hidden = false;
+        if (/Is this a project you created or one you trust|Yes, I trust this folder/i.test(t)) {
+          ask.innerHTML = `<div class="path">Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:</div><pre>${esc(tail)}</pre><div class="foot"><button class="primary" data-k="Down,Enter">✔ Percayai folder ini</button><button data-k="Escape" class="danger">Jangan (keluar)</button></div>`;
+        } else
         ask.innerHTML = `<div class="path">Claude butuh jawaban Anda:</div><pre>${esc(tail)}</pre><div class="foot"><button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Escape" class="danger">Tolak / Esc</button><button data-k="Enter">Enter</button></div>`;
       } else ask.hidden = true;
     } catch {}
@@ -612,7 +615,7 @@ function buildChat(id, pane, getStatus, send) {
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
-    if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
+    if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); ask.hidden = true; setTimeout(poll, 500); return; }
     if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
     const q = t.dataset.q; if (!q) return;
     if (q.startsWith('/')) return submit(q);

@@ -31,6 +31,16 @@ function tmux(args: string[]): string {
 }
 
 /** Heuristic: look at the last visible lines of the pane to guess what Claude Code is doing. */
+/** Claude Code's first-run "do you trust this folder?" dialog; its default choice is "No, exit". */
+const TRUST_RE = /Is this a project you created or one you trust|Yes, I trust this folder/i;
+export function trustPromptShowing(id: string): boolean {
+  try {
+    return TRUST_RE.test(tmux(['capture-pane', '-p', '-t', PREFIX + id]));
+  } catch {
+    return false;
+  }
+}
+
 function paneStatus(id: string): PaneStatus {
   try {
     const tail = tmux(['capture-pane', '-p', '-t', PREFIX + id])
@@ -39,6 +49,7 @@ function paneStatus(id: string): PaneStatus {
       .slice(-14)
       .join('\n');
     if (/esc to interrupt/i.test(tail)) return 'working';
+    if (TRUST_RE.test(tail)) return 'waiting';
     if (/Do you want to|\(y\/n\)|\[Y\/n\]|❯ 1\. |Allow .*\?/i.test(tail)) return 'waiting';
   } catch {
     // pane gone
@@ -409,6 +420,8 @@ export function readChat(id: string, after?: number): { next: number; messages: 
 
 export async function sendText(id: string, text: string, enter = true): Promise<void> {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  // Typing + Enter into the trust dialog would pick its default, "No, exit", and end the session.
+  if (trustPromptShowing(id)) throw new Error('Claude menunggu konfirmasi folder tepercaya. Pilih "Percayai folder ini" dulu.');
   tmux(['set-buffer', '-b', 'nscc-in', '--', text]);
   tmux(['paste-buffer', '-p', '-d', '-b', 'nscc-in', '-t', PREFIX + id]); // bracketed paste keeps newlines as text
   if (enter) {

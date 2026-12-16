@@ -22,3 +22,10 @@ describe('compact summary', () => {
     expect(m?.blocks[0].t).toBe('compact');
   });
 });
+
+describe('trust prompt guard', () => {
+  it('reports no trust prompt for a session that does not exist', async () => {
+    const { trustPromptShowing } = await import('../src/web/sessions.js');
+    expect(trustPromptShowing('nope00')).toBe(false);
+  });
+});
