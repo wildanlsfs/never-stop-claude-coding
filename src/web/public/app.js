@@ -554,18 +554,21 @@ function buildChat(id, pane, getStatus, send) {
         const tail = t.split('\n').filter((l) => l.trim()).slice(-12).join('\n');
         ask.hidden = false;
         const dlg = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t) ? 'trust' : /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t) ? 'mcp' : '';
-        if (dlg) {
-          // tombol dibuat dari pilihan yang sedang tampil di terminal
-          const lines = t.split('\n'), cur = lines.findIndex((l) => /^\s*❯\s+\S/.test(l));
-          let a = cur, b = cur;
+        // tombol dibuat dari pilihan yang sedang tampil di terminal (bukan angka tebakan)
+        const lines = t.split('\n').slice(-30), cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
+        let a = cur, b = cur;
+        if (cur >= 0) {
           while (a > 0 && /^\s{2,}\S/.test(lines[a - 1]) && lines[a - 1].trim()) a--;
-          while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to/i.test(lines[b + 1])) b++;
-          const opts = cur < 0 ? [] : lines.slice(a, b + 1).map((l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim()).filter(Boolean);
-          const head = dlg === 'trust' ? 'Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:' : 'Claude Code menemukan MCP server baru di proyek ini. Server MCP bisa menjalankan kode di Mac Anda:';
-          const good = (o) => /^(yes|use this)/i.test(o) && !/all future/i.test(o);
-          ask.innerHTML = `<div class="path">${head}</div><pre>${esc(tail)}</pre><div class="foot">${opts.map((o) => `<button data-choose="${esc(o)}" class="${good(o) ? 'primary' : /^(no|continue without)/i.test(o) ? 'danger' : ''}">${esc(o)}</button>`).join('')}</div>`;
-        } else
-        ask.innerHTML = `<div class="path">Claude butuh jawaban Anda:</div><pre>${esc(tail)}</pre><div class="foot"><button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Escape" class="danger">Tolak / Esc</button><button data-k="Enter">Enter</button></div>`;
+          while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to|tab to amend/i.test(lines[b + 1])) b++;
+        }
+        const opts = cur < 0 ? [] : lines.slice(a, b + 1).map((l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim()).filter(Boolean);
+        const head = dlg === 'trust' ? 'Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:' : dlg === 'mcp' ? 'Claude Code menemukan MCP server baru di proyek ini. Server MCP bisa menjalankan kode di Mac Anda:' : 'Claude butuh jawaban Anda:';
+        const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode))/i.test(o);
+        const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
+        const btns = opts.length >= 2
+          ? opts.map((o) => `<button data-choose="${esc(o)}" class="${good(o) ? 'primary' : bad(o) ? 'danger' : ''}">${esc(o.length > 70 ? o.slice(0, 68) + '…' : o)}</button>`).join('')
+          : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button>';
+        ask.innerHTML = `<div class="path">${head}</div><pre>${esc(tail)}</pre><div class="foot">${btns}<button data-k="Escape" class="danger">Esc</button><button data-k="Enter">Enter</button></div>`;
       } else ask.hidden = true;
     } catch {}
     busy = false;
@@ -624,8 +627,8 @@ function buildChat(id, pane, getStatus, send) {
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
     if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
-    if (t.dataset.choose) { await api(`/sessions/${id}/choose`, 'POST', { label: t.dataset.choose }); ask.hidden = true; setTimeout(poll, 800); return; }
-    if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); ask.hidden = true; setTimeout(poll, 500); return; }
+    if (t.dataset.choose) { const r = await api(`/sessions/${id}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); ask.hidden = true; setTimeout(poll, 600); return; }
+    if (t.dataset.k) { const r = await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); ask.hidden = true; setTimeout(poll, 500); return; }
     if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
     const q = t.dataset.q; if (!q) return;
     if (q.startsWith('/')) return submit(q);

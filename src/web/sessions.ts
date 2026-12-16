@@ -458,9 +458,12 @@ const KEYS = new Set(['Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', '
 /** Select an option of a Claude Code menu by (part of) its label: moves from the ❯ cursor, then Enter. */
 export function chooseOption(id: string, label: string): boolean {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
+  if (!menuShowing(id)) return false;
   const lines = tmux(['capture-pane', '-p', '-t', PREFIX + id]).split('\n');
   const opt = (l: string) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
-  const start = lines.findIndex((l) => /^\s*❯\s+\S/.test(l));
+  // the menu is the LAST ❯ line (earlier ones are old prompts still in the scrollback)
+  let start = -1;
+  lines.forEach((l, k) => { if (/^\s*❯\s+\S/.test(l)) start = k; });
   if (start < 0) return false;
   // menu = the contiguous run of non-empty lines around the cursor line that look like options
   let a = start, b = start;
@@ -475,9 +478,21 @@ export function chooseOption(id: string, label: string): boolean {
   return true;
 }
 
+/** True when a numbered/arrow menu (a line starting with the ❯ cursor) is on screen right now. */
+function menuShowing(id: string): boolean {
+  try {
+    const tail = tmux(['capture-pane', '-p', '-t', PREFIX + id]).split('\n').filter((l) => l.trim()).slice(-16);
+    return tail.some((l) => /^\s*❯\s+(\d+[.)]\s+)?\S/.test(l) && !/^\s*❯\s*$/.test(l)) && tail.some((l) => /^\s{2,}\d+[.)]\s+\S/.test(l) || /Yes|No\b|Continue/i.test(l));
+  } catch {
+    return false;
+  }
+}
+
 export function sendKeys(id: string, keys: string[]): void {
   if (!SAFE_ID.test(id)) throw new Error('invalid id');
   for (const k of keys) if (!KEYS.has(k)) throw new Error('key not allowed: ' + k);
+  // A digit/y/n typed while no menu is open would land in the prompt box as text — refuse instead.
+  if (keys.some((k) => /^[1-5yn]$/.test(k)) && !menuShowing(id)) throw new Error('Dialognya sudah tidak tampil, jadi tombol tidak dikirim.');
   tmux(['send-keys', '-t', PREFIX + id, ...keys]);
 }
 
