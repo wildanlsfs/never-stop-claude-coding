@@ -669,7 +669,7 @@ function buildChat(id, pane, getStatus, send) {
     let r, why = '';
     try { r = await api(`/sessions/${id}/input`, 'POST', { text: full }); } catch (e) { why = e.message === 'unauthorized' ? 'Sesi login habis, masuk lagi' : 'Server tidak terjangkau (jaringan putus atau nscc sedang restart)'; }
     if (r && !r.ok) { const j = await r.json().catch(() => ({})); why = j.error || (r.status === 502 || r.status === 503 || r.status === 504 ? 'Server sedang restart, coba lagi sebentar lagi' : 'Server menolak (kode ' + r.status + ')'); }
-    if (why) { toast('Gagal mengirim: ' + why + '. Pesan Anda tidak hilang.', true); return false; }
+    if (why) { checkVersion(); toast('Gagal mengirim: ' + why + '. Pesan Anda tidak hilang.', true); return false; }
     atts.length = 0; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
     return true;
@@ -1161,6 +1161,7 @@ async function checkVersion() {
 }
 $('#updateBtn').onclick = hardReload;
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+setInterval(() => { if (!document.hidden) checkVersion(); }, 60000); // HP yang dibiarkan terbuka tetap tahu ada versi baru
 checkVersion(); setInterval(checkVersion, 60000);
 
 // ---------- login & start ----------
