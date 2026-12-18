@@ -609,7 +609,7 @@ accountCmd
     console.log(`\n👤 Claude Account Pool (${store.accounts.length} total):\n`);
     for (const acc of store.accounts) {
       const masked = acc.token.length > 8 ? `...${acc.token.slice(-6)}` : '******';
-      const active = acc.name === store.activeAccount ? ' 👈 [ACTIVE]' : '';
+      const active = acc.disabled ? ' ⛔ [DISABLED]' : acc.name === store.activeAccount ? ' 👈 [ACTIVE]' : '';
       const cooldown = acc.cooldownUntil && acc.cooldownUntil > now
         ? ` (cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s)`
         : '';
@@ -625,6 +625,34 @@ accountCmd
     try {
       const acc = AccountManager.useAccount(name);
       console.log(`✅ Switched active Claude account to "${acc.name}".`);
+    } catch (err: any) {
+      console.error(`❌ ${err.message}`);
+      process.exitCode = 1;
+    }
+  });
+
+accountCmd
+  .command('disable <name>')
+  .description('Switch a Claude account off so it is never used (re-enable with "nscc account enable")')
+  .action((name: string) => {
+    try {
+      const store = AccountManager.setEnabled(name, false);
+      const left = store.accounts.filter((a) => !a.disabled).length;
+      console.log(`⛔ Disabled "${name}" (enabled accounts left: ${left}, default: ${store.activeAccount ?? 'none'}).`);
+      if (left === 0) console.log('   ⚠️  Every account is disabled — requests now go straight to the fallback provider.');
+    } catch (err: any) {
+      console.error(`❌ ${err.message}`);
+      process.exitCode = 1;
+    }
+  });
+
+accountCmd
+  .command('enable <name>')
+  .description('Switch a disabled Claude account back on')
+  .action((name: string) => {
+    try {
+      AccountManager.setEnabled(name, true);
+      console.log(`✅ Enabled "${name}".`);
     } catch (err: any) {
       console.error(`❌ ${err.message}`);
       process.exitCode = 1;

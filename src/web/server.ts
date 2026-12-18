@@ -206,7 +206,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const cfg = ConfigManager.loadConfig();
     const now = Date.now();
     return {
-      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
+      allDisabled: store.accounts.length > 0 && store.accounts.every((a) => a.disabled),
+      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, disabled: Boolean(a.disabled), cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
       now,
       fallback: { provider: cfg.fallback.provider, baseUrl: cfg.fallback.baseUrl, model: cfg.fallback.model, hasKey: Boolean(cfg.fallback.apiKey), enabled: cfg.fallback.enabled, forceFallback: cfg.fallback.forceFallback },
       presets: Object.keys(PROVIDER_PRESETS),
@@ -222,6 +223,15 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   api.post('/settings/accounts/default', (req, res) => {
     try {
       AccountManager.useAccount(String(req.body?.name ?? ''), true);
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  api.post('/settings/accounts/:name/enabled', (req, res) => {
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled harus true/false' });
+    try {
+      AccountManager.setEnabled(req.params.name, req.body.enabled);
       res.json(settingsView());
     } catch (e: any) {
       res.status(404).json({ error: e.message });

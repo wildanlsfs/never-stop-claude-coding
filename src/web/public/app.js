@@ -1247,17 +1247,19 @@ function settingsTab() {
       return `<div class="srow"><span>${label} <b>${pct}%</b>${live ? '' : ' (sudah reset)'}</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>${live ? `<div class="srow dim"><span>reset ${clockAt(w.resetAt)}</span><span data-cd="${w.resetAt}" data-done="sudah reset">${countdown(w.resetAt)}</span></div>` : ''}`;
     };
     const accRow = (a) => {
-      const cool = a.cooldownUntil > Date.now(), L = a.limits;
-      return `<div class="row2 acc"><span class="dot ${cool ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div>
-        <small>${cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai'}</small>
+      const cool = a.cooldownUntil > Date.now(), L = a.limits, off = a.disabled;
+      const state = off ? '⛔ nonaktif — tidak akan dipakai sama sekali' : cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai';
+      return `<div class="row2 acc${off ? ' off' : ''}"><span class="dot ${off ? '' : cool ? 'working' : 'idle'}" ${off ? 'style="background:var(--dim)"' : ''}></span><div class="grow"><div>${esc(a.name)} ${off ? '<span class="badge">nonaktif</span>' : a.active ? '<span class="badge idle">default</span>' : ''}</div>
+        <small>${state}</small>
         ${L ? winRow('5 jam', L.fiveHour) + winRow('Mingguan', L.sevenDay) + `<small>data ${Math.max(1, Math.round((Date.now() - L.updatedAt) / 60000))} mnt lalu</small>` : '<small>Limit belum terbaca — muncul setelah akun ini dipakai sekali.</small>'}</div>
-        ${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`;
+        <div class="acts2">${off ? `<button class="primary" data-enable="${esc(a.name)}">Aktifkan</button>` : `${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button data-disable="${esc(a.name)}">Nonaktifkan</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div></div>`;
     };
     function draw() {
       const f = data.fallback, kept = q;
       box.innerHTML = `
         <h2>Akun Claude</h2>
-        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
+        ${data.allDisabled ? '<div class="warnbox">⛔ <b>Semua akun dinonaktifkan.</b> Claude tidak dipakai sama sekali; semua permintaan langsung ke provider fallback. Aktifkan satu akun untuk kembali ke Claude.</div>' : ''}
+        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. Akun <b>nonaktif</b> tidak pernah dipilih, termasuk saat pergantian otomatis. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
         <div class="list2">${data.accounts.map(accRow).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
         <details class="addacc"><summary>＋ Tambah akun</summary>
           <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
@@ -1295,6 +1297,17 @@ function settingsTab() {
     });
     box.addEventListener('click', async (e) => {
       const d = e.target.dataset; const put = async (body) => { const r = await api('/settings/fallback', 'PUT', body); const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Disimpan ✓'); };
+      if (d.disable || d.enable) {
+        const name = d.disable || d.enable, on = Boolean(d.enable);
+        if (!on) {
+          const others = data.accounts.filter((x) => !x.disabled && x.name !== name).length;
+          const msg = others ? `“${name}” tidak akan dipakai sampai diaktifkan lagi. Sesi yang sedang memakainya pindah ke akun lain pada pesan berikutnya.` : `Ini akun Claude terakhir yang aktif. Setelah dinonaktifkan, SEMUA permintaan langsung ke provider fallback (${data.fallback.provider}) dan Claude tidak dipakai sama sekali.`;
+          if (!(await ask('Nonaktifkan akun?', msg, 'Nonaktifkan'))) return;
+        }
+        const r = await api(`/settings/accounts/${encodeURIComponent(name)}/enabled`, 'POST', { enabled: on });
+        const j = await r.json().catch(() => ({})); if (!r.ok) return toast(j.error || 'Gagal', true);
+        data = j; draw(); return toast(on ? `“${name}” diaktifkan` : `“${name}” dinonaktifkan`);
+      }
       if (d.def) { const r = await api('/settings/accounts/default', 'POST', { name: d.def }); if (r.ok) { data = await r.json(); draw(); toast(`Default: ${d.def}`); } }
       else if (d.delacc) { if (await ask('Hapus akun?', `“${d.delacc}” dihapus dari daftar nscc. Login Claude CLI Anda tidak terpengaruh.`, 'Hapus')) { const r = await api('/settings/accounts/' + encodeURIComponent(d.delacc), 'DELETE'); data = await r.json(); draw(); } }
       else if (d.addacc) {

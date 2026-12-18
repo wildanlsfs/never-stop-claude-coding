@@ -88,6 +88,63 @@ describe('AccountManager & Mid-Session Auto-Switch', () => {
     expect(AccountManager.getActiveAccount()?.name).toBe('acct1');
   });
 
+  it('never selects a disabled account (default, per-session pick, rotation)', () => {
+    AccountManager.saveStore({ accounts: [] });
+    AccountManager.addAccount('a', 'sk-ant-oat01-aaaaaaaaaaaa');
+    AccountManager.addAccount('b', 'sk-ant-oat01-bbbbbbbbbbbb');
+    AccountManager.addAccount('c', 'sk-ant-oat01-cccccccccccc');
+
+    // disabling the default moves the default to the next enabled one
+    AccountManager.setEnabled('a', false);
+    expect(AccountManager.loadStore().activeAccount).toBe('b');
+    expect(AccountManager.getActiveAccount()?.name).toBe('b');
+
+    // a session pinned to a disabled account falls back to the default
+    expect(AccountManager.resolveForSession('a')?.name).toBe('b');
+
+    // rotation skips the disabled account
+    expect(AccountManager.markRateLimitedAndRotate('b', '60')?.name).toBe('c');
+    expect(AccountManager.markRateLimitedAndRotate('c', '60')).toBeNull(); // 'a' is off, 'b' cooling
+
+    // cannot be chosen manually while disabled
+    expect(() => AccountManager.useAccount('a')).toThrow(/disabled/i);
+
+    // re-enabling brings it back
+    AccountManager.setEnabled('a', true);
+    expect(AccountManager.useAccount('a').name).toBe('a');
+    expect(AccountManager.allDisabled()).toBe(false);
+    expect(() => AccountManager.setEnabled('nope', false)).toThrow(/not found/i);
+  });
+
+  it('sends nothing to Anthropic when every account is disabled (goes straight to fallback)', async () => {
+    AccountManager.saveStore({ accounts: [] });
+    AccountManager.addAccount('only', 'sk-ant-oat01-only-token');
+    AccountManager.setEnabled('only', false);
+    expect(AccountManager.allDisabled()).toBe(true);
+
+    const realFetch = globalThis.fetch;
+    let anthropicCalls = 0;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.startsWith('https://api.anthropic.com')) { anthropicCalls++; return new Response('{}', { status: 200 }); }
+      return realFetch(input, init);
+    });
+    try {
+      const res = await realFetch(`http://127.0.0.1:${proxyPort}/s/off1/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: 'Bearer claude-cli-login' },
+        body: JSON.stringify({ model: 'claude-sonnet-4-5', max_tokens: 64, stream: false, messages: [{ role: 'user', content: 'hello' }] }),
+      });
+      expect(res.status).toBe(200);
+      expect(anthropicCalls).toBe(0);
+      expect(JSON.stringify(await res.json())).toContain('Fallback 9Router reply');
+    } finally {
+      spy.mockRestore();
+    }
+    AccountManager.setEnabled('only', true);
+    expect(AccountManager.allDisabled()).toBe(false);
+  });
+
   it('auto-switches Claude account on 429 inside the same session without exiting', async () => {
     AccountManager.saveStore({ accounts: [] });
     AccountManager.addAccount('primary', 'sk-ant-oat01-primary');
