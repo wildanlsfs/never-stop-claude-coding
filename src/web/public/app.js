@@ -571,10 +571,25 @@ function mdText(seg) {
   flush();
   return out.join('\n').replace(/\n(<div class="tbl">)/g, '$1').replace(/(<\/table><\/div>)\n/g, '$1');
 }
+// Salin ke clipboard. navigator.clipboard hanya ada di HTTPS/localhost; untuk sisanya pakai cara lama.
+async function copyText(text) {
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px'; document.body.append(ta);
+    ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
 function md(src) {
   const parts = String(src).split(/```/);
   return parts.map((seg, i) => {
-    if (i % 2) { const nl = seg.indexOf('\n'); return `<pre class="code">${esc(nl >= 0 ? seg.slice(nl + 1) : seg)}</pre>`; }
+    if (i % 2) {
+      const nl = seg.indexOf('\n'), lang = (nl >= 0 ? seg.slice(0, nl) : '').trim().toLowerCase(), body = nl >= 0 ? seg.slice(nl + 1) : seg;
+      // tanpa bahasa / teks biasa (mis. draf pesan ke client): baris dibungkus agar enak dibaca; kode asli tetap gulir ke samping
+      const prose = !lang || /^(text|txt|md|markdown|plain|plaintext|pesan|message)$/.test(lang);
+      return `<div class="cblock${prose ? ' prose' : ''}"><div class="chead"><span>${esc(lang || 'teks')}</span><button class="copy" data-copy="1" aria-label="Salin ke clipboard">📋 Salin</button></div><pre class="code">${esc(body.replace(/\n$/, ''))}</pre></div>`;
+    }
     return mdText(seg);
   }).join('');
 }
@@ -655,7 +670,16 @@ function buildChat(id, pane, getStatus, send) {
       if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
     }
   }
-  feed.addEventListener('click', (e) => {
+  feed.addEventListener('click', async (e) => {
+    const cb = e.target.closest('[data-copy]');
+    if (cb) {
+      const pre = cb.closest('.cblock')?.querySelector('pre'); if (!pre) return;
+      const ok = await copyText(pre.textContent);
+      cb.textContent = ok ? '✓ Tersalin' : '⚠ Gagal'; cb.classList.toggle('done', ok);
+      if (!ok) toast('Browser menolak menyalin. Tahan lalu pilih teksnya manual.', true);
+      clearTimeout(cb._t); cb._t = setTimeout(() => { cb.textContent = '📋 Salin'; cb.classList.remove('done'); }, 1800);
+      return;
+    }
     const a = e.target.closest('.fref'); if (!a) return;
     e.preventDefault(); pane._dock?.open(a.dataset.p, !!a.dataset.dir);
   });
