@@ -279,3 +279,46 @@ mark{background:#7a5b00;color:#fff;border-radius:3px;padding:0 1px}
 .compact{align-self:center;width:min(92%,760px);border:1px dashed var(--line);border-radius:10px;color:var(--dim);font-size:12.5px;padding:4px 10px}
 .compact summary{cursor:pointer;text-align:center;list-style:none}.compact summary::-webkit-details-marker{display:none}
 .compact .cbody{white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow:auto;margin-top:6px;padding-top:6px;border-top:1px solid var(--line);user-select:text}
+
+/* ===== UX pass: kolom baca di laptop, target sentuh di HP, kartu tidak meluber ===== */
+:root{--col:780px}
+/* Laptop: pesan + composer sejajar dalam satu kolom di tengah (pola ChatGPT/Claude ±720–770px) */
+.feed{padding-inline:max(12px,calc((100% - var(--col))/2))}
+.composer,.quick,.tray{padding-inline:max(10px,calc((100% - var(--col))/2 + 2px))}
+.ask{margin-inline:max(10px,calc((100% - var(--col))/2))}
+.compact,.local{max-width:min(96%,var(--col))}
+.home{padding-inline:max(16px,calc((100% - 1240px)/2))}
+.card,.row2,.row{min-width:0}
+.grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}
+.srow{flex-wrap:wrap;row-gap:0}
+.card .h .grow,.card small{min-width:0}
+/* Fokus yang terlihat untuk pengguna keyboard di laptop */
+button:focus-visible,.row:focus-visible,.card:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.bubble.assistant{max-width:min(100%,var(--col))}
+
+@media (pointer:coarse),(max-width:760px){
+  /* ≥44px (Apple HIG) / hampir 48dp (Material); jarak antar target ≥8px */
+  .seg{padding:4px 8px;gap:8px}
+  .seg button{min-height:44px;min-width:44px;padding:4px 14px}
+  .composer{gap:10px;padding-top:8px}
+  .composer textarea{min-height:44px}
+  .composer button,.composer .clip,.composer label.clip{width:44px;height:44px;min-height:44px}
+  .quick{gap:8px;padding-top:4px}
+  .quick button{min-height:40px;padding:2px 14px;font-size:14px}
+  .xkill{width:44px;height:44px;margin-left:4px}
+  .row{min-height:52px}
+  .tab .x{min-width:40px;min-height:40px}
+  #menu{min-width:48px}
+  .card .acts button{min-height:46px;font-size:15px}
+  .card .acts{gap:10px}
+  .srow{font-size:13px}
+  .row small,.card small{font-size:13px}
+  .home{padding:12px}
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .feed{padding-inline:12px}
+  .composer,.quick,.tray{padding-inline:10px}
+  .ask{margin-inline:10px}
+  .ask .foot button{min-height:46px;flex:1 1 40%}
+  .jump{bottom:120px}
+  .toast{font-size:14px}
+}
