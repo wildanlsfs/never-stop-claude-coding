@@ -148,9 +148,7 @@ h4{margin:16px 2px 6px;font-size:11px;letter-spacing:.08em;text-transform:upperc
 .res{align-self:flex-start;max-width:92%;font-size:12px;color:var(--dim);margin:0 0 2px 10px}
 .res summary{cursor:pointer;padding:2px 0}
 .typing{align-self:flex-start;color:var(--warn);font-size:13px;padding:4px 8px;animation:pulse 1.4s infinite}
-.ask{margin:0 10px 6px;padding:10px;border:1px solid var(--bad);border-radius:12px;background:var(--ask-bg);flex:none}
-.ask pre{max-height:180px;margin:6px 0}
-.ask .foot{flex-wrap:wrap;justify-content:flex-start}
+.ask{margin:0 10px 6px;padding:0;border:1px solid var(--bad);border-radius:14px;background:var(--ask-bg);flex:none;overflow:hidden;max-height:min(58dvh,460px);overflow-y:auto}
 .composer{display:flex;gap:8px;align-items:flex-end;padding:8px 10px 4px;flex:none;background:var(--bg)}
 .composer textarea{flex:1;resize:none;font:max(16px,calc(16px*var(--tz)))/1.4 inherit;font-family:inherit;padding:10px 12px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--txt);max-height:160px;min-height:42px}
 .composer textarea:focus{outline:1px solid var(--acc)}
@@ -327,7 +325,6 @@ button:focus-visible,.row:focus-visible,.card:focus-visible{outline:2px solid va
   .feed{padding-inline:12px}
   .composer,.quick,.tray{padding-inline:10px}
   .ask{margin-inline:10px}
-  .ask .foot button{min-height:46px;flex:1 1 40%}
   .jump{bottom:120px}
   .toast{font-size:14px}
 }
@@ -413,10 +410,34 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
 .home h2.alert{color:var(--bad);display:flex;align-items:center;gap:8px}
 .attng{grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr))}
 .card.attn{cursor:default;border-color:var(--bad);background:var(--ask-bg);gap:8px}
-.card.attn pre{margin:0;max-height:150px;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
-.card.attn .foot{display:flex;flex-wrap:wrap;gap:8px}
-.card.attn .foot button{flex:1 1 140px;min-height:44px}
 .card.attn .h .sm{min-height:36px;padding:0 12px}
-@media (pointer:coarse),(max-width:760px){.attng{grid-template-columns:minmax(0,1fr)}.card.attn .foot button{flex:1 1 100%;min-height:48px}}
+@media (pointer:coarse),(max-width:760px){.attng{grid-template-columns:minmax(0,1fr)}}
 .side-h h4{white-space:nowrap}
 .side-h .cnt{flex:none}
+
+/* ===== dialog "menunggu Anda": satu komponen untuk chat & Beranda ===== */
+.dlg{display:flex;flex-direction:column;gap:8px;padding:12px}
+.dt{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;line-height:1.3;color:var(--txt)}
+.dt .dot{flex:none}
+.db{margin:0;color:var(--dim);font-size:14px;line-height:1.45}
+.dd{margin:0;max-height:112px;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:12.5px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;color:var(--txt)}
+.dopts{display:flex;flex-direction:column;gap:8px;margin-top:2px}
+.dopts button{width:100%;min-height:48px;text-align:left;padding:10px 14px;line-height:1.3;white-space:normal;font-size:15px}
+.dopts button.primary{font-weight:700}
+.dopts button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
+.dopts.dfb{flex-direction:row;flex-wrap:wrap}.dopts.dfb button{flex:1 1 30%;text-align:center}
+@media (hover:hover) and (pointer:fine) and (min-width:761px){.dopts{flex-direction:row;flex-wrap:wrap}.dopts button{width:auto;flex:0 1 auto;min-height:40px}}
+.card.attn{padding:0;gap:0;overflow:hidden}
+.card.attn>.h{padding:10px 12px 0;font-size:13px;color:var(--dim)}
+.card.attn .dlg{padding:6px 12px 12px}
+.card.attn>small{padding:8px 12px}
+/* penanda sesi yang menunggu di tab & tombol menu */
+.tab.waiting{box-shadow:inset 0 -3px var(--bad);color:var(--txt)}
+.tab.waiting .lbl::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--bad);margin-right:6px;animation:pulse .8s infinite}
+#menu{position:relative}
+#menu.alert::after{content:attr(data-n);position:absolute;top:5px;right:2px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bad);color:var(--on-bad);font-size:11px;font-weight:700;display:grid;place-items:center;animation:pulse 1.2s infinite}
+/* toast dengan aksi */
+.toast.act{display:flex;align-items:center;gap:12px;pointer-events:auto;padding:6px 6px 6px 16px}
+.toast.act button{min-height:40px;padding:0 16px;background:var(--bad);border-color:var(--bad);color:var(--on-bad);font-weight:700}
+#menu.alert{min-width:58px}
+#menu.alert::after{top:4px;right:3px;min-width:17px;height:17px;font-size:10.5px}

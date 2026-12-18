@@ -8,9 +8,11 @@ const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('n
 const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {}, account: null } };
 
 // ---------- util ----------
-function toast(msg, err = false) {
-  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
-  $('#toasts').append(t); setTimeout(() => t.remove(), err ? 7000 : 2600);
+function toast(msg, err = false, action) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : '') + (action ? ' act' : '');
+  const m = document.createElement('span'); m.textContent = msg; t.append(m);
+  if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { t.remove(); action.run(); }; t.append(b); }
+  $('#toasts').append(t); setTimeout(() => t.remove(), action ? 12000 : err ? 7000 : 2600);
 }
 function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
@@ -118,7 +120,8 @@ function renderLive() {
     box.innerHTML = html; box.dataset.h = html;
     if (f) box.querySelector(`[data-open="${f}"]`)?.focus();
   }
-  for (const s of all) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
+  for (const s of all) { const e = tabs.get('t:' + s.id); if (e) { e.setTitle(labelFor(s)); e.tab.classList.toggle('waiting', s.status === 'waiting'); } }
+  $('#menu').classList.toggle('alert', waiting > 0); $('#menu').dataset.n = waiting || '';
 }
 $('#sf').addEventListener('input', (e) => { sideFilter = e.target.value; renderLive(); });
 $('#manageBtn').onclick = () => { const on = $('#side').classList.toggle('manage'); $('#manageBtn').textContent = on ? 'Selesai' : 'Kelola'; };
@@ -244,25 +247,61 @@ async function maybeNotify(s) {
   swReg.showNotification(kind === 'w' ? 'Claude menunggu Anda' : 'Claude selesai', { body: labelFor(s), tag: s.id + kind, data: { id: s.id }, vibrate: [80] });
 }
 
-// Membaca dialog Claude Code dari isi layar terminal. Dipakai chat dan kartu "Perlu jawaban" di Beranda.
+// Membaca dialog Claude Code dari isi layar terminal -> struktur {title, body, detail, opts, kind}.
+// Dipakai chat dan kartu "Perlu jawaban" di Beranda, jadi keduanya selalu sama.
+const RULE = /^[\s─━═\-_│┃╭╮╰╯┌┐└┘]+$/;
 function readDialog(t) {
-  const tail = t.split('\n').filter((l) => l.trim() && !/^[\s─━═\-_│┃╭╮╰╯┌┐└┘]+$/.test(l)).slice(-9).join('\n');
-  const dlg = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t) ? 'trust' : /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t) ? 'mcp' : '';
-  // tombol dibuat dari pilihan yang sedang tampil di terminal (bukan angka tebakan)
-  const lines = t.split('\n').slice(-30), cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
+  const lines = t.split('\n').slice(-40).map((l) => l.replace(/\s+$/, ''));
+  const trust = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t);
+  const mcp = !trust && /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t);
+  // pilihan = blok baris berindentasi di sekitar baris ❯ TERAKHIR (yang sebelumnya adalah prompt lama di scrollback)
+  const cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
   let a = cur, b = cur;
   if (cur >= 0) {
     while (a > 0 && /^\s{2,}\S/.test(lines[a - 1]) && lines[a - 1].trim()) a--;
     while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to|tab to amend/i.test(lines[b + 1])) b++;
   }
-  const opts = cur < 0 ? [] : lines.slice(a, b + 1).map((l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim()).filter(Boolean);
-  const head = dlg === 'trust' ? 'Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:' : dlg === 'mcp' ? 'Claude Code menemukan MCP server baru di proyek ini. Server MCP bisa menjalankan kode di Mac Anda:' : 'Claude butuh jawaban Anda:';
-  const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode))/i.test(o);
+  const label = (l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
+  const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode|don.t ask|allow all|during this session|all edits|for this session))/i.test(o);
   const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
-  const btns = opts.length >= 2
-    ? opts.map((o) => `<button data-choose="${esc(o)}" class="${good(o) ? 'primary' : bad(o) ? 'danger' : ''}">${esc(o.length > 70 ? o.slice(0, 68) + '…' : o)}</button>`).join('')
-    : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button>';
-  return { head, tail, btns, dlg };
+  const opts = (cur < 0 ? [] : lines.slice(a, b + 1).map(label).filter(Boolean)).map((o) => ({ label: o, rank: good(o) ? 0 : bad(o) ? 2 : 1 }));
+  // pertanyaan = baris tak kosong tepat di atas pilihan; detail = baris di atasnya sampai batas kotak
+  let q = a - 1; while (cur >= 0 && q >= 0 && (!lines[q].trim() || RULE.test(lines[q]))) q--;
+  const det = [];
+  const unbox = (l) => l.replace(/^\s*[│┃]\s?/, '').replace(/\s?[│┃]\s*$/, '');
+  if (cur >= 0) for (let k = q - 1; k >= 0 && det.length < 8; k--) {
+    const l = lines[k];
+    if (/^\s*[╭┌]/.test(l)) break;                       // batas atas kotak
+    if (RULE.test(l)) { if (det.length) break; continue; }  // garis penutup kotak/pemisah di bawah detail dilewati
+    if (!l.trim()) { if (det.length) break; continue; }
+    det.unshift(unbox(l));
+  }
+  const ind = Math.min(...det.map((l) => l.match(/^\s*/)[0].length), 99);
+  let detail = det.map((l) => l.slice(ind === 99 ? 0 : ind)).join('\n');
+  let title = cur >= 0 && q >= 0 ? lines[q].trim() : '', body = '', kind = 'ask';
+  if (trust) {
+    kind = 'trust'; title = 'Percayai folder ini?';
+    body = 'Claude Code bisa membaca, mengubah, dan menjalankan berkas di folder ini. Pilih "Yes" hanya untuk folder Anda sendiri.';
+    const w = lines.findIndex((l) => /Accessing workspace/i.test(l)); detail = w >= 0 ? (lines.slice(w + 1).find((l) => l.trim()) || '').trim() : '';
+  } else if (mcp) {
+    kind = 'mcp'; title = 'MCP server baru ditemukan';
+    body = 'Server MCP bisa menjalankan kode di Mac Anda. Izinkan hanya bila Anda mengenal proyek ini.';
+    detail = (lines.find((l) => /MCP server/i.test(l) && !/Continue without|Use this/i.test(l)) || '').trim();
+  } else if (!title || title.length > 140 || !/[?:]$/.test(title)) {
+    // bukan pertanyaan yang jelas: tampilkan beberapa baris terakhir apa adanya
+    detail = detail || lines.filter((l) => l.trim() && !RULE.test(l)).slice(-6).join('\n');
+    title = 'Claude butuh jawaban Anda';
+  }
+  if (/proceed|allow|permission/i.test(title) && kind === 'ask') kind = 'perm';
+  return { kind, title, body, detail, opts };
+}
+const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label).join('|');
+function dialogHtml(d) {
+  const sorted = [...d.opts].sort((x, y) => x.rank - y.rank); // yang aman/ya di atas, penolakan di bawah
+  const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}</button>`;
+  const opts = sorted.length >= 2 ? sorted.map(btn).join('')
+    : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
+  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}</div></div>`;
 }
 const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
 async function refreshDialogs() {
@@ -270,7 +309,7 @@ async function refreshDialogs() {
   for (const id of [...dlgs.keys()]) if (!waiting.some((x) => x.id === id)) dlgs.delete(id);
   let changed = false;
   await Promise.all(waiting.map(async (x) => {
-    try { const t = await (await api(`/sessions/${x.id}/capture`)).text(); const d = readDialog(t); const k = d.head + d.tail + d.btns; if (dlgs.get(x.id)?.k !== k) { dlgs.set(x.id, { ...d, k }); changed = true; } } catch {}
+    try { const t = await (await api(`/sessions/${x.id}/capture`)).text(); const d = readDialog(t); const k = dkey(d); if (dlgs.get(x.id)?.k !== k) { dlgs.set(x.id, { ...d, k }); changed = true; } } catch {}
   }));
   return changed;
 }
@@ -281,7 +320,7 @@ async function refreshLive() {
   let waiting = 0;
   for (const s of state.live) {
     maybeNotify(s);
-    if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu Anda`); navigator.vibrate?.(60); } }
+    if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu jawaban Anda`, true, { label: 'Jawab', run: () => openTerm(s.id) }); navigator.vibrate?.(60); } }
   }
   document.title = (waiting ? `(${waiting}) ` : '') + 'nscc';
   await refreshDialogs();
@@ -360,7 +399,7 @@ function renderHome() {
   const box = pane.firstElementChild; const top = box.scrollTop;
   const ORD = { waiting: 0, working: 1, idle: 2 };
   const sorted = [...state.live].sort((x, y) => (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
-  const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="dot waiting"></span><div class="grow">${esc(labelFor(s))}</div><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? `<div class="path">${esc(d.head)}</div><pre>${esc(d.tail)}</pre><div class="foot">${d.btns}<button data-k="Escape" class="danger">Esc</button></div>` : '<small>Membaca layar…</small>'}</div>`; }).join('');
+  const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="grow">${esc(labelFor(s))}</span><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? dialogHtml(d) : '<small>Membaca layar…</small>'}</div>`; }).join('');
   const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
@@ -627,9 +666,9 @@ function buildChat(id, pane, getStatus, send) {
       if (st === 'waiting') {
         const t = await (await api(`/sessions/${id}/capture`)).text();
         ask.hidden = false;
-        const { head, tail, btns } = readDialog(t);
-        ask.innerHTML = `<div class="path">${head}</div><pre>${esc(tail)}</pre><div class="foot">${btns}<button data-k="Escape" class="danger">Esc</button><button data-k="Enter">Enter</button></div>`;
-      } else ask.hidden = true;
+        const dd = readDialog(t), k = dkey(dd);
+        if (ask.dataset.k !== k) { ask.innerHTML = dialogHtml(dd); ask.dataset.k = k; }
+      } else { ask.hidden = true; ask.dataset.k = ''; }
     } catch {}
     busy = false;
   }
