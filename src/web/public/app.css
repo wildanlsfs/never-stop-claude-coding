@@ -408,3 +408,15 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
 .side-filter input{width:100%;display:block;background:var(--panel2)}
 .util button{padding:6px 8px;gap:6px}
 @media (pointer:coarse),(max-width:760px){#railBtn{display:none!important}}
+
+/* ===== Beranda: kartu "Perlu jawaban" ===== */
+.home h2.alert{color:var(--bad);display:flex;align-items:center;gap:8px}
+.attng{grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr))}
+.card.attn{cursor:default;border-color:var(--bad);background:var(--ask-bg);gap:8px}
+.card.attn pre{margin:0;max-height:150px;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
+.card.attn .foot{display:flex;flex-wrap:wrap;gap:8px}
+.card.attn .foot button{flex:1 1 140px;min-height:44px}
+.card.attn .h .sm{min-height:36px;padding:0 12px}
+@media (pointer:coarse),(max-width:760px){.attng{grid-template-columns:minmax(0,1fr)}.card.attn .foot button{flex:1 1 100%;min-height:48px}}
+.side-h h4{white-space:nowrap}
+.side-h .cnt{flex:none}

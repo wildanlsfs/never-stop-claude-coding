@@ -110,7 +110,7 @@ function renderLive() {
   const list = q ? all.filter((s) => (labelFor(s) + ' ' + s.cwd).toLowerCase().includes(q)) : all;
   const waiting = all.filter((s) => s.status === 'waiting').length;
   $('#liveCount').textContent = all.length;
-  const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = waiting + ' menunggu';
+  const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = '⚠ ' + waiting; wc.title = waiting + ' sesi menunggu jawaban Anda';
   $('#sideFilter').hidden = all.length < 7;
   const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
   if (box.dataset.h !== html) {
@@ -244,6 +244,36 @@ async function maybeNotify(s) {
   swReg.showNotification(kind === 'w' ? 'Claude menunggu Anda' : 'Claude selesai', { body: labelFor(s), tag: s.id + kind, data: { id: s.id }, vibrate: [80] });
 }
 
+// Membaca dialog Claude Code dari isi layar terminal. Dipakai chat dan kartu "Perlu jawaban" di Beranda.
+function readDialog(t) {
+  const tail = t.split('\n').filter((l) => l.trim() && !/^[\s─━═\-_│┃╭╮╰╯┌┐└┘]+$/.test(l)).slice(-9).join('\n');
+  const dlg = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t) ? 'trust' : /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t) ? 'mcp' : '';
+  // tombol dibuat dari pilihan yang sedang tampil di terminal (bukan angka tebakan)
+  const lines = t.split('\n').slice(-30), cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
+  let a = cur, b = cur;
+  if (cur >= 0) {
+    while (a > 0 && /^\s{2,}\S/.test(lines[a - 1]) && lines[a - 1].trim()) a--;
+    while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to|tab to amend/i.test(lines[b + 1])) b++;
+  }
+  const opts = cur < 0 ? [] : lines.slice(a, b + 1).map((l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim()).filter(Boolean);
+  const head = dlg === 'trust' ? 'Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:' : dlg === 'mcp' ? 'Claude Code menemukan MCP server baru di proyek ini. Server MCP bisa menjalankan kode di Mac Anda:' : 'Claude butuh jawaban Anda:';
+  const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode))/i.test(o);
+  const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
+  const btns = opts.length >= 2
+    ? opts.map((o) => `<button data-choose="${esc(o)}" class="${good(o) ? 'primary' : bad(o) ? 'danger' : ''}">${esc(o.length > 70 ? o.slice(0, 68) + '…' : o)}</button>`).join('')
+    : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button>';
+  return { head, tail, btns, dlg };
+}
+const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
+async function refreshDialogs() {
+  const waiting = state.live.filter((x) => x.status === 'waiting');
+  for (const id of [...dlgs.keys()]) if (!waiting.some((x) => x.id === id)) dlgs.delete(id);
+  let changed = false;
+  await Promise.all(waiting.map(async (x) => {
+    try { const t = await (await api(`/sessions/${x.id}/capture`)).text(); const d = readDialog(t); const k = d.head + d.tail + d.btns; if (dlgs.get(x.id)?.k !== k) { dlgs.set(x.id, { ...d, k }); changed = true; } } catch {}
+  }));
+  return changed;
+}
 async function refreshLive() {
   const prev = new Map(state.live.map((s) => [s.id, s.status]));
   state.live = await json('/sessions');
@@ -254,6 +284,7 @@ async function refreshLive() {
     if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu Anda`); navigator.vibrate?.(60); } }
   }
   document.title = (waiting ? `(${waiting}) ` : '') + 'nscc';
+  await refreshDialogs();
   if (current === 'home') { renderHome(); refreshStats(); }
 }
 
@@ -327,21 +358,38 @@ function renderHome() {
   const pane = tabs.get('home')?.pane; if (!pane) return;
   if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
-  const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const ORD = { waiting: 0, working: 1, idle: 2 };
+  const sorted = [...state.live].sort((x, y) => (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
+  const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="dot waiting"></span><div class="grow">${esc(labelFor(s))}</div><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? `<div class="path">${esc(d.head)}</div><pre>${esc(d.tail)}</pre><div class="foot">${d.btns}<button data-k="Escape" class="danger">Esc</button></div>` : '<small>Membaca layar…</small>'}</div>`; }).join('');
+  const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
-  box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+  const html = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+    <div id="attnBox"></div>
     ${accountCard(state.stats.account)}
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>
     <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
     <div id="hres">${histQuery ? '' : (hist || '<div class="empty">Belum ada riwayat.</div>')}</div>`;
+  const attnHtml = attn ? `<h2 class="alert">⚠ Perlu jawaban Anda <span class="cnt bad">${state.live.filter((x) => x.status === 'waiting').length}</span></h2><div class="grid attng">${attn}</div>` : '';
+  // Kartu "Perlu jawaban" punya wadah sendiri: tidak ikut digambar ulang saat angka token/hitung mundur berubah.
+  const oldAb = $('#attnBox', box);
+  const setAttn = () => { const el = $('#attnBox', box); if (el && el.dataset.h !== attnHtml && !homePress) { el.innerHTML = attnHtml; el.dataset.h = attnHtml; } };
+  // Gambar ulang hanya bila isi berubah: tombol di bawah jari/kursor tidak boleh hilang di tengah ketukan.
+  if (box.dataset.h === html || homePress) { setAttn(); return; }
+  const hasFocus = box.contains(document.activeElement);
+  if (hasFocus && document.activeElement.tagName !== 'BODY' && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  box.innerHTML = html; box.dataset.h = html;
+  if (oldAb && oldAb.dataset.h === attnHtml) $('#attnBox', box).replaceWith(oldAb); else setAttn();
   if (histQuery) runSearch(histQuery, true);
   box.scrollTop = top;
 }
+let homePress = false; // true selama jari/mouse menekan di Beranda: jangan gambar ulang di bawah ketukan
 function buildHome(pane) {
   const box = document.createElement('div'); box.className = 'home'; pane.append(box);
+  box.addEventListener('pointerdown', () => { homePress = true; });
+  for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => { homePress = false; });
   box.addEventListener('input', (e) => {
     if (e.target.id !== 'hq') return;
     histQuery = e.target.value.trim(); clearTimeout(searchTimer);
@@ -350,6 +398,9 @@ function buildHome(pane) {
   });
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    const sid = t.closest('[data-sid]')?.dataset.sid;
+    if (sid && t.dataset.choose) { const r = await api(`/sessions/${sid}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); else { dlgs.delete(sid); toast('Terkirim ✓'); } setTimeout(refreshLive, 700); return; }
+    if (sid && t.dataset.k) { const r = await api(`/sessions/${sid}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); else dlgs.delete(sid); setTimeout(refreshLive, 700); return; }
     if (t.dataset.kill) return killSession(t.dataset.kill);
     if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
     if (t.dataset.rm !== undefined) {
@@ -575,23 +626,8 @@ function buildChat(id, pane, getStatus, send) {
       else if (typing) feed.append(typing);
       if (st === 'waiting') {
         const t = await (await api(`/sessions/${id}/capture`)).text();
-        const tail = t.split('\n').filter((l) => l.trim()).slice(-12).join('\n');
         ask.hidden = false;
-        const dlg = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t) ? 'trust' : /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t) ? 'mcp' : '';
-        // tombol dibuat dari pilihan yang sedang tampil di terminal (bukan angka tebakan)
-        const lines = t.split('\n').slice(-30), cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
-        let a = cur, b = cur;
-        if (cur >= 0) {
-          while (a > 0 && /^\s{2,}\S/.test(lines[a - 1]) && lines[a - 1].trim()) a--;
-          while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to|tab to amend/i.test(lines[b + 1])) b++;
-        }
-        const opts = cur < 0 ? [] : lines.slice(a, b + 1).map((l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim()).filter(Boolean);
-        const head = dlg === 'trust' ? 'Folder ini belum pernah dipercaya Claude Code. Claude akan bisa membaca, mengubah, dan menjalankan berkas di sini:' : dlg === 'mcp' ? 'Claude Code menemukan MCP server baru di proyek ini. Server MCP bisa menjalankan kode di Mac Anda:' : 'Claude butuh jawaban Anda:';
-        const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode))/i.test(o);
-        const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
-        const btns = opts.length >= 2
-          ? opts.map((o) => `<button data-choose="${esc(o)}" class="${good(o) ? 'primary' : bad(o) ? 'danger' : ''}">${esc(o.length > 70 ? o.slice(0, 68) + '…' : o)}</button>`).join('')
-          : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button>';
+        const { head, tail, btns } = readDialog(t);
         ask.innerHTML = `<div class="path">${head}</div><pre>${esc(tail)}</pre><div class="foot">${btns}<button data-k="Escape" class="danger">Esc</button><button data-k="Enter">Enter</button></div>`;
       } else ask.hidden = true;
     } catch {}
