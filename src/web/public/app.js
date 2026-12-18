@@ -571,11 +571,41 @@ function mdText(seg) {
   flush();
   return out.join('\n').replace(/\n(<div class="tbl">)/g, '$1').replace(/(<\/table><\/div>)\n/g, '$1');
 }
+// Salin ke clipboard. navigator.clipboard hanya ada di HTTPS/localhost; untuk sisanya pakai cara lama.
+async function copyText(text) {
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px'; document.body.append(ta);
+    ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
+const cblockHtml = (label, body, prose) => `<div class="cblock${prose ? ' prose' : ''}"><div class="chead"><span>${esc(label)}</span><button class="copy" data-copy="1" aria-label="Salin ke clipboard">📋 Salin</button></div><pre class="code">${esc(body)}</pre></div>`;
+// Draf pesan (mis. untuk client) yang Claude tulis di antara dua garis "---", diawali kata seperti "draf/pesan/kirim".
+// Ditampilkan apa adanya (format WhatsApp *tebal* tetap), supaya yang terlihat = yang tersalin.
+function splitDraft(seg) {
+  const lines = seg.split('\n'), idx = lines.map((l, k) => (/^\s*-{3,}\s*$/.test(l) ? k : -1)).filter((k) => k >= 0);
+  for (let n = 0; n + 1 < idx.length; n++) {
+    const a = idx[n], b = idx[n + 1];
+    if (b - a < 4) continue;
+    const before = lines.slice(Math.max(0, a - 3), a).join(' ');
+    if (!/draf|draft|pesan|kirim|contoh|whatsapp|\bwa\b|grup|klien|client/i.test(before)) continue;
+    return [lines.slice(0, a).join('\n'), lines.slice(a + 1, b).join('\n').replace(/^\n+|\n+$/g, ''), lines.slice(b + 1).join('\n')];
+  }
+  return null;
+}
 function md(src) {
   const parts = String(src).split(/```/);
   return parts.map((seg, i) => {
-    if (i % 2) { const nl = seg.indexOf('\n'); return `<pre class="code">${esc(nl >= 0 ? seg.slice(nl + 1) : seg)}</pre>`; }
-    return mdText(seg);
+    if (i % 2) {
+      const nl = seg.indexOf('\n'), lang = (nl >= 0 ? seg.slice(0, nl) : '').trim().toLowerCase(), body = nl >= 0 ? seg.slice(nl + 1) : seg;
+      // tanpa bahasa / teks biasa (mis. draf pesan ke client): baris dibungkus agar enak dibaca; kode asli tetap gulir ke samping
+      const prose = !lang || /^(text|txt|md|markdown|plain|plaintext|pesan|message)$/.test(lang);
+      return cblockHtml(lang || 'teks', body.replace(/\n$/, ''), prose);
+    }
+    const d = splitDraft(seg);
+    return d ? mdText(d[0]) + cblockHtml('draf pesan', d[1], true) + mdText(d[2]) : mdText(seg);
   }).join('');
 }
 const TOOL_ICON = { Bash: '⌘', Read: '📖', Edit: '✏️', Write: '📝', Grep: '🔎', Glob: '🔎', WebFetch: '🌐', WebSearch: '🌐', Task: '🤖', Agent: '🤖' };
@@ -610,7 +640,17 @@ function renderMsg(m) {
     else if (b.t === 'local') html += `<div class="local${b.err ? ' err' : ''}"><span>⎿</span><div>${esc(b.text || '')}</div></div>`;
   }
   flush();
-  el.innerHTML = html; return el;
+  el.innerHTML = html;
+  if (m.role === 'assistant') {
+    const texts = m.blocks.filter((b) => b.t === 'text');
+    el.querySelectorAll('.bubble.assistant').forEach((bub, k) => {
+      const raw = (texts[k]?.text || '').trim(); if (raw.length < 60) return;
+      const row = document.createElement('div'); row.className = 'bfoot';
+      row.innerHTML = '<button class="copy sm" data-copyall="1" aria-label="Salin seluruh balasan">📋 Salin balasan</button>';
+      row.firstChild._raw = raw; bub.append(row);
+    });
+  }
+  return el;
 }
 function buildChat(id, pane, getStatus, send) {
   const box = document.createElement('div'); box.className = 'chat';
@@ -655,7 +695,24 @@ function buildChat(id, pane, getStatus, send) {
       if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
     }
   }
-  feed.addEventListener('click', (e) => {
+  feed.addEventListener('click', async (e) => {
+    const ca = e.target.closest('[data-copyall]');
+    if (ca) {
+      const ok = await copyText(ca._raw || ca.closest('.bubble')?.innerText || '');
+      ca.textContent = ok ? '✓ Tersalin' : '⚠ Gagal'; ca.classList.toggle('done', ok);
+      if (!ok) toast('Browser menolak menyalin. Tahan lalu pilih teksnya manual.', true);
+      clearTimeout(ca._t); ca._t = setTimeout(() => { ca.textContent = '📋 Salin balasan'; ca.classList.remove('done'); }, 1800);
+      return;
+    }
+    const cb = e.target.closest('[data-copy]');
+    if (cb) {
+      const pre = cb.closest('.cblock')?.querySelector('pre'); if (!pre) return;
+      const ok = await copyText(pre.textContent);
+      cb.textContent = ok ? '✓ Tersalin' : '⚠ Gagal'; cb.classList.toggle('done', ok);
+      if (!ok) toast('Browser menolak menyalin. Tahan lalu pilih teksnya manual.', true);
+      clearTimeout(cb._t); cb._t = setTimeout(() => { cb.textContent = '📋 Salin'; cb.classList.remove('done'); }, 1800);
+      return;
+    }
     const a = e.target.closest('.fref'); if (!a) return;
     e.preventDefault(); pane._dock?.open(a.dataset.p, !!a.dataset.dir);
   });
