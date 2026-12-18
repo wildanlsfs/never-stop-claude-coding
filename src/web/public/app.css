@@ -495,3 +495,9 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
 .cblock .code{margin:0;border:0;border-radius:0;background:transparent;padding:10px 12px;max-height:420px;overflow:auto;font:12.5px/1.5 ui-monospace,Menlo,monospace;white-space:pre;user-select:text;-webkit-user-select:text}
 .cblock.prose .code{white-space:pre-wrap;word-break:break-word;font:inherit;line-height:1.5;max-height:none}
 @media (pointer:coarse),(max-width:760px){.copy{min-height:44px;min-width:88px;font-size:14px}}
+
+.bfoot{display:flex;justify-content:flex-end;margin:4px -6px -4px 0}
+.bfoot .copy{min-height:32px;font-size:12px;font-weight:500;color:var(--dim);padding:0 10px}
+.bfoot .copy:hover{color:var(--acc)}
+@media (pointer:coarse),(max-width:760px){.bfoot .copy{min-height:40px;font-size:13px}}
+.cblock.prose.draft,.cblock.prose{border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
