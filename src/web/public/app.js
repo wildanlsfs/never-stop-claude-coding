@@ -77,6 +77,7 @@ function showTab(key) {
   tabs.get(key)?.pane.dispatchEvent(new Event('shown'));
   updateKeys();
   closeSide();
+  renderLive();
   if (key === 'home') { renderHome(); refreshStats(true); }
 }
 function updateKeys() {
@@ -99,11 +100,33 @@ const labelFor = (s) => {
   const same = state.live.filter((x) => x.cwd === s.cwd).length > 1;
   return base(s.cwd) + (same ? ' · ' + s.id.slice(0, 3) : '');
 };
+const hue = (str) => { let h = 0; for (const c of str) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+let sideFilter = '';
 function renderLive() {
-  const box = $('#secLive');
-  box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi">✕</button></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
-  for (const s of state.live) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
+  const box = $('#secLive'), all = state.live;
+  const cur = current?.startsWith('t:') ? current.slice(2) : null;
+  if (all.length < 7) sideFilter = '';
+  const q = sideFilter.trim().toLowerCase();
+  const list = q ? all.filter((s) => (labelFor(s) + ' ' + s.cwd).toLowerCase().includes(q)) : all;
+  const waiting = all.filter((s) => s.status === 'waiting').length;
+  $('#liveCount').textContent = all.length;
+  const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = waiting + ' menunggu';
+  $('#sideFilter').hidden = all.length < 7;
+  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
+  if (box.dataset.h !== html) {
+    const f = box.contains(document.activeElement) ? document.activeElement.dataset?.open : null;
+    box.innerHTML = html; box.dataset.h = html;
+    if (f) box.querySelector(`[data-open="${f}"]`)?.focus();
+  }
+  for (const s of all) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
 }
+$('#sf').addEventListener('input', (e) => { sideFilter = e.target.value; renderLive(); });
+$('#manageBtn').onclick = () => { const on = $('#side').classList.toggle('manage'); $('#manageBtn').textContent = on ? 'Selesai' : 'Kelola'; };
+$('#secLive').addEventListener('keydown', (e) => {
+  const r = e.target.closest?.('.row[data-open]'); if (!r || e.target !== r) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTerm(r.dataset.open); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); (e.key === 'ArrowDown' ? r.nextElementSibling : r.previousElementSibling)?.focus(); }
+});
 async function fillTree(dir, box, onFile) {
   const r = await api('/tree?path=' + encodeURIComponent(dir)); const items = await r.json();
   if (!Array.isArray(items)) { box.innerHTML = '<div class="empty">gagal</div>'; return; }
@@ -128,6 +151,7 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=reload]')) return hardReload();
   if (t.closest('[data-act=notify]')) return toggleNotify();
   if (t.closest('[data-act=settings]')) return settingsTab();
+  if (t.closest('[data-act=look]')) return lookTab();
   if (t.closest('[data-act=newsess]')) return chooseFolder();
   const k = t.closest('[data-kill]'); if (k) return killSession(k.dataset.kill);
   const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
@@ -204,7 +228,7 @@ async function toggleNotify() {
   if (p !== 'granted') return toast('Izin notifikasi ditolak', true);
   store.set('notify', true); await notifyOn(); renderNotifyBtn(); toast('Notifikasi aktif');
 }
-function renderNotifyBtn() { const b = $('#notifyBtn'); if (b) b.textContent = store.get('notify', false) ? '🔔 Notifikasi: aktif' : '🔕 Notifikasi: mati'; }
+function renderNotifyBtn() { const b = $('#notifyBtn'); if (!b) return; const on = store.get('notify', false); b.innerHTML = `<span class="ic">${on ? '🔔' : '🔕'}</span><span class="lb">Notif. ${on ? 'aktif' : 'mati'}</span>`; b.title = on ? 'Notifikasi aktif (ketuk untuk mematikan)' : 'Notifikasi mati (ketuk untuk mengaktifkan)'; }
 navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open) openTerm(e.data.open); });
 const waitSince = new Map(), workSince = new Map(), notified = new Set();
 async function maybeNotify(s) {
@@ -665,7 +689,8 @@ function termTab(id, title) {
     seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'files') return dock.toggle(); if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
 
     let fontSize = store.get('font', coarse ? 13 : 14);
-    const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#4c8dff', selectionBackground: '#33507a' } });
+    const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: termTheme() });
+    const onTheme = () => { term.options.theme = termTheme(); }; window.addEventListener('themechange', onTheme);
     const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(wrap);
 
     let ws, closed = false, retry = 0, scrolled = false, chain = Promise.resolve(), pending = 0, lastSize = '';
@@ -759,7 +784,7 @@ function termTab(id, title) {
         };
       });
     });
-    return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); term.dispose(); if (activeTerm === api_) activeTerm = null; };
+    return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); window.removeEventListener('themechange', onTheme); term.dispose(); if (activeTerm === api_) activeTerm = null; };
   });
 }
 // Panel kanan tiap sesi: pohon berkas folder sesi + pratinjau (editor / gambar / PDF)
@@ -903,7 +928,7 @@ function editorTab(p, name) {
       const r = await api('/file?path=' + encodeURIComponent(p));
       if (!r.ok) { host.innerHTML = `<div class="msg">${esc((await r.json()).error || 'gagal')}</div>`; return; }
       saved = await r.text(); host.innerHTML = '';
-      editor = monaco.editor.create(host, { value: saved, theme: 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
+      editor = monaco.editor.create(host, { value: saved, theme: isLightTheme() ? 'vs' : 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);
       editor.onDidChangeModelContent(() => { const d = editor.getValue() !== saved; entry.dirty = d; saveBtn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
     });
@@ -945,6 +970,64 @@ async function showPair() {
   clearInterval(pairTimer); pairTimer = setInterval(tick, 1500); tick();
 }
 
+
+// ---------- tampilan & tema (preferensi per perangkat, disimpan di browser) ----------
+const THEMES = [
+  { id: 'sistem', n: 'Ikuti sistem', d: 'Terang/gelap mengikuti perangkat', bg: 'linear-gradient(90deg,#0d1117 50%,#f4f5f7 50%)', p: '#888', a: '#4c8dff' },
+  { id: 'gelap', n: 'Gelap', d: 'Bawaan, nyaman untuk malam', bg: '#0d1117', p: '#151b23', a: '#4c8dff' },
+  { id: 'hitam', n: 'Hitam (AMOLED)', d: 'Hitam pekat, hemat baterai OLED', bg: '#000', p: '#0c0c0e', a: '#5b9dff' },
+  { id: 'senja', n: 'Senja', d: 'Ungu lembut, kontras tidak keras', bg: '#1e1e2e', p: '#262637', a: '#89b4fa' },
+  { id: 'terang', n: 'Terang', d: 'Putih bersih untuk siang hari', bg: '#f4f5f7', p: '#ffffff', a: '#2563eb' },
+  { id: 'kertas', n: 'Kertas', d: 'Krem hangat, enak untuk baca lama', bg: '#f2ead7', p: '#faf5e8', a: '#b45309' },
+];
+const LIGHT = new Set(['terang', 'kertas']);
+const resolvedTheme = () => { const t = store.get('theme', 'sistem'); return t === 'sistem' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'terang' : 'gelap') : t; };
+const isLightTheme = () => LIGHT.has(document.documentElement.dataset.theme);
+function termTheme() {
+  const c = getComputedStyle(document.documentElement), v = (k) => c.getPropertyValue(k).trim();
+  return { background: v('--term-bg') || '#0d1117', foreground: v('--term-fg') || '#e6edf3', cursor: v('--acc') || '#4c8dff', selectionBackground: v('--term-sel') || '#33507a' };
+}
+function applyPrefs() {
+  const h = document.documentElement;
+  h.dataset.theme = resolvedTheme();
+  for (const k of ['text', 'sw', 'width', 'density']) { const v = store.get(k, ''); if (v) h.dataset[k] = v; else h.removeAttribute('data-' + k); }
+  if (store.get('rail', false)) h.dataset.side = 'rail'; else h.removeAttribute('data-side');
+  const bg = getComputedStyle(h).getPropertyValue('--panel').trim(); if (bg) $('#tcolor')?.setAttribute('content', bg);
+  try { window.monaco?.editor.setTheme(isLightTheme() ? 'vs' : 'vs-dark'); } catch {}
+  window.dispatchEvent(new Event('themechange'));
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (store.get('theme', 'sistem') === 'sistem') applyPrefs(); });
+$('#railBtn').onclick = () => { store.set('rail', !store.get('rail', false)); applyPrefs(); $('#railBtn').textContent = store.get('rail', false) ? '»' : '«'; };
+$('#railBtn').textContent = store.get('rail', false) ? '»' : '«';
+function lookTab() {
+  openTab('look', '🎨 Tampilan', (pane) => {
+    const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
+    const seg = (key, def, opts) => `<div class="opts" role="group">${opts.map(([v, n, d]) => `<button class="opt" data-pref="${key}" data-val="${v}" aria-pressed="${store.get(key, def) === v}" ${d ? `title="${esc(d)}"` : ''}>${esc(n)}</button>`).join('')}</div>`;
+    const draw = () => {
+      const cur = store.get('theme', 'sistem');
+      box.innerHTML = `
+        <h2>Tema</h2>
+        <div class="tgrid">${THEMES.map((t) => `<button class="tcard" data-pref="theme" data-val="${t.id}" aria-pressed="${cur === t.id}"><span class="pv" style="background:${t.bg}"><i style="background:${t.p}"></i><b style="background:${t.a}"></b></span><span class="tn">${esc(t.n)}</span><small>${esc(t.d)}</small></button>`).join('')}</div>
+        <h2>Ukuran teks</h2>${seg('text', '', [['kecil', 'Kecil'], ['', 'Normal'], ['besar', 'Besar'], ['sangat', 'Sangat besar']])}
+        <h2>Lebar kolom percakapan</h2>
+        ${seg('width', '', [['', 'Otomatis', 'Menyesuaikan lebar layar'], ['sempit', 'Sempit'], ['nyaman', 'Nyaman'], ['lebar', 'Lebar'], ['penuh', 'Penuh']])}
+        <div class="empty">Otomatis: kolom ±74% lebar area chat (min 680, maks 1180 px) — layar lebar tetap terisi tanpa baris yang terlalu panjang.</div>
+        <h2>Sidebar</h2>
+        ${seg('sw', '', [['ramping', 'Ramping'], ['', 'Normal'], ['lebar', 'Lebar']])}
+        <div class="empty">Di laptop, tombol <b>«</b> di sidebar mengecilkannya jadi rel ikon.</div>
+        <h2>Kepadatan <small class="dimtag">(hanya untuk mouse/laptop)</small></h2>
+        ${seg('density', '', [['', 'Nyaman'], ['rapat', 'Rapat']])}
+        <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
+        <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
+    };
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
+      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
+      if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();
+    });
+    draw();
+  });
+}
 
 // ---------- pengaturan: akun & model ----------
 function settingsTab() {
@@ -1052,7 +1135,7 @@ $('#loginForm').onsubmit = (e) => { e.preventDefault(); doLogin($('#tok').value.
 
 let started = false, pollers = [];
 async function start() {
-  if (!started) { started = true; buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
+  if (!started) { started = true; applyPrefs(); buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
   try {
     [state.ws, state.live, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/history')]);
   } catch { return; }
