@@ -10,7 +10,7 @@ const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {}, account
 // ---------- util ----------
 function toast(msg, err = false) {
   const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
-  $('#toasts').append(t); setTimeout(() => t.remove(), 2600);
+  $('#toasts').append(t); setTimeout(() => t.remove(), err ? 7000 : 2600);
 }
 function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
@@ -666,10 +666,13 @@ function buildChat(id, pane, getStatus, send) {
     // Path absolut: Claude bisa saja sudah pindah folder dari cwd awal sesi, jadi path relatif tidak ketemu.
     const refs = ok.map((a) => (/\s/.test(a.abs) ? `@"${a.abs}"` : '@' + a.abs)).join(' ');
     const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
-    const r = await api(`/sessions/${id}/input`, 'POST', { text: full });
-    if (!r.ok) return toast('Gagal mengirim', true);
+    let r, why = '';
+    try { r = await api(`/sessions/${id}/input`, 'POST', { text: full }); } catch (e) { why = e.message === 'unauthorized' ? 'Sesi login habis, masuk lagi' : 'Server tidak terjangkau (jaringan putus atau nscc sedang restart)'; }
+    if (r && !r.ok) { const j = await r.json().catch(() => ({})); why = j.error || (r.status === 502 || r.status === 503 || r.status === 504 ? 'Server sedang restart, coba lagi sebentar lagi' : 'Server menolak (kode ' + r.status + ')'); }
+    if (why) { toast('Gagal mengirim: ' + why + '. Pesan Anda tidak hilang.', true); return false; }
     atts.length = 0; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
+    return true;
   }
   fileIn.addEventListener('change', () => { const fs = [...fileIn.files]; if (!fs.length) return; toast(fs.length === 1 ? `Mengunggah ${fs[0].name || 'berkas'}…` : `Mengunggah ${fs.length} berkas…`); attach(fs); fileIn.value = ''; });
   tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
@@ -687,7 +690,7 @@ function buildChat(id, pane, getStatus, send) {
     if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
-    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
+    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); const sent = await submit(v); if (sent === false && !ta.value) { ta.value = v; grow(); } ta.focus(); return; }
     if (t.dataset.choose) { const r = await api(`/sessions/${id}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); ask.hidden = true; setTimeout(poll, 600); return; }
     if (t.dataset.k) { const r = await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); ask.hidden = true; setTimeout(poll, 500); return; }
     if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }

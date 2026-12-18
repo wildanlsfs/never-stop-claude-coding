@@ -322,7 +322,9 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
   api.post('/sessions/:id/input', async (req, res) => {
     const text = req.body?.text;
-    if (!sessionExists(req.params.id) || typeof text !== 'string' || !text.length || text.length > 20000) return res.status(400).json({ error: 'input tidak valid' });
+    if (!sessionExists(req.params.id)) return res.status(404).json({ error: 'sesi sudah tidak ada (mungkin sudah dimatikan atau Mac restart)' });
+    if (typeof text !== 'string' || !text.length) return res.status(400).json({ error: 'pesan kosong' });
+    if (text.length > 20000) return res.status(413).json({ error: `pesan terlalu panjang (${text.length.toLocaleString('id-ID')} karakter, batas 20.000). Lampirkan sebagai berkas saja` });
     try {
       await sendText(req.params.id, text, req.body?.enter !== false);
       res.json({ ok: true });
