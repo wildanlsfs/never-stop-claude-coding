@@ -28,7 +28,15 @@ export class Logger {
     }
   }
 
-  public static notify(title: string, message: string) {
+  private static lastNotified = new Map<string, number>();
+
+  public static notify(title: string, message: string, cooldownMs: number = 5 * 60 * 1000) {
+    if (cooldownMs > 0) {
+      const now = Date.now();
+      const prev = this.lastNotified.get(title) ?? 0;
+      if (now - prev < cooldownMs) return;
+      this.lastNotified.set(title, now);
+    }
     // Native macOS Notification via osascript
     if (process.platform === 'darwin') {
       const sanitizedTitle = title.replace(/"/g, '\\"');

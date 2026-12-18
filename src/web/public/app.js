@@ -5,12 +5,14 @@ const coarse = matchMedia('(pointer:coarse)').matches;
 const base = (p) => p.split('/').filter(Boolean).pop() || p;
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('nscc.' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('nscc.' + k, JSON.stringify(v)) };
 
-const state = { ws: [], live: [], hist: [] };
+const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {}, account: null } };
 
 // ---------- util ----------
-function toast(msg, err = false) {
-  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
-  $('#toasts').append(t); setTimeout(() => t.remove(), 2600);
+function toast(msg, err = false, action) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : '') + (action ? ' act' : '');
+  const m = document.createElement('span'); m.textContent = msg; t.append(m);
+  if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { t.remove(); action.run(); }; t.append(b); }
+  $('#toasts').append(t); setTimeout(() => t.remove(), action ? 12000 : err ? 7000 : 2600);
 }
 function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
@@ -63,6 +65,7 @@ function openTab(key, title, build, opts = {}) {
   const tab = document.createElement('div'); tab.className = 'tab'; tab.setAttribute('role', 'tab');
   tab.innerHTML = `<span class="lbl"></span>` + (opts.pinned ? '' : '<button class="x" aria-label="Tutup">✕</button>');
   tab.querySelector('.lbl').textContent = title;
+  if (opts.pinned) { tab.classList.add('pinned'); tab.title = title; tab.setAttribute('aria-label', title.replace(/^\S+\s/, '')); }
   tab.onclick = (e) => { if (e.target.closest('.x')) closeTab(key); else showTab(key); };
   $('#tabs').append(tab);
   const entry = { pane, tab, dirty: false, dispose() {}, setTitle: (t) => (tab.querySelector('.lbl').textContent = t) };
@@ -77,7 +80,8 @@ function showTab(key) {
   tabs.get(key)?.pane.dispatchEvent(new Event('shown'));
   updateKeys();
   closeSide();
-  if (key === 'home') renderHome();
+  renderLive();
+  if (key === 'home') { renderHome(); refreshStats(true); }
 }
 function updateKeys() {
   const e = tabs.get(current);
@@ -95,15 +99,89 @@ const openSide = () => { $('#side').classList.add('open'); $('#scrim').classList
 function closeSide() { $('#side').classList.remove('open'); $('#scrim').classList.remove('on'); }
 $('#menu').onclick = openSide; $('#closeSide').onclick = closeSide; $('#scrim').onclick = closeSide;
 
+// ---------- geser untuk membuka/menutup panel (HP) ----------
+// Panel mengikuti jari; lepas: buka bila sudah lewat ±40% atau geseran cepat. Mulai dari tepi layar (44px) atau dari bilah Chat/Terminal.
+(function swipePanel() {
+  const side = $('#side'), scrim = $('#scrim'), EDGE = 44;
+  const mobile = () => matchMedia('(max-width:760px)').matches;
+  const isRight = () => document.documentElement.dataset.panel === 'kanan';
+  let g = null;
+  const W = () => side.getBoundingClientRect().width || 320;
+  const pos = (d) => { // d>0 = ke arah membuka; mengembalikan geser dalam px untuk sisi kiri (negatif = tersembunyi)
+    const w = W(); return g.open ? Math.max(-w, Math.min(0, d)) : Math.max(-w, Math.min(0, -w + d));
+  };
+  const reset = () => { side.style.transition = ''; side.style.transform = ''; scrim.style.opacity = ''; };
+  document.addEventListener('touchstart', (e) => {
+    g = null;
+    if (!mobile() || store.get('swipe', 'on') === 'off' || e.touches.length !== 1 || !$('#modal').hidden) return;
+    const t = e.touches[0], open = side.classList.contains('open');
+    const fromEdge = isRight() ? innerWidth - t.clientX <= EDGE : t.clientX <= EDGE;
+    const onBar = !!e.target.closest?.('.seg');
+    if (!open && !fromEdge && !onBar) return;
+    g = { x: t.clientX, y: t.clientY, t: performance.now(), open, lock: null, d: 0 };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!g) return;
+    const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y, d = isRight() ? -dx : dx;
+    if (!g.lock) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.4 || (!g.open && d < 0) || (g.open && d > 0 && Math.abs(d) < 8)) { g = null; return; }
+      g.lock = 'x'; side.style.transition = 'none'; scrim.classList.add('on'); closeKbd();
+    }
+    if (e.cancelable) e.preventDefault();
+    g.d = d; g.t2 = performance.now(); g.v = d / Math.max(1, g.t2 - g.t);
+    const eq = pos(d), w = W();
+    side.style.transform = `translateX(${isRight() ? -eq : eq}px)`;
+    scrim.style.opacity = String(Math.max(0, Math.min(1, (w + eq) / w)));
+  }, { passive: false });
+  const finish = (cancelled) => {
+    if (!g) return;
+    const was = g; g = null;
+    if (was.lock !== 'x') return;
+    const w = W(), eq = (was.open ? Math.max(-w, Math.min(0, was.d)) : Math.max(-w, Math.min(0, -w + was.d))), p = (w + eq) / w;
+    const fling = Math.abs(was.v) > 0.6 && Math.abs(was.d) > 90; // lemparan cepat DAN cukup jauh; geseran pendek tidak dihitung
+    const open = cancelled ? was.open : fling ? was.v > 0 : p > 0.4;
+    reset(); open ? openSide() : closeSide();
+  };
+  document.addEventListener('touchend', () => finish(false));
+  document.addEventListener('touchcancel', () => finish(true));
+  const closeKbd = () => { const a = document.activeElement; if (a && /INPUT|TEXTAREA/.test(a.tagName)) a.blur(); };
+  // petunjuk sekali saja
+  setTimeout(() => { if (mobile() && store.get('swipe', 'on') !== 'off' && !store.get('swipeHint', false)) { store.set('swipeHint', true); toast(`Tip: geser dari tepi ${isRight() ? 'kanan' : 'kiri'} layar untuk membuka panel sesi`); } }, 4000);
+})();
+
 const labelFor = (s) => {
   const same = state.live.filter((x) => x.cwd === s.cwd).length > 1;
   return base(s.cwd) + (same ? ' · ' + s.id.slice(0, 3) : '');
 };
+const hue = (str) => { let h = 0; for (const c of str) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+let sideFilter = '';
 function renderLive() {
-  const box = $('#secLive');
-  box.innerHTML = state.live.map((s) => `<div class="row" data-open="${s.id}"><span class="dot ${s.status}"></span><div class="grow"><div class="t">${esc(labelFor(s))}</div><small>${STATUS[s.status]}</small></div></div>`).join('') || '<div class="empty">Belum ada sesi.</div>';
-  for (const s of state.live) tabs.get('t:' + s.id)?.setTitle(labelFor(s));
+  const box = $('#secLive'), all = state.live;
+  const cur = current?.startsWith('t:') ? current.slice(2) : null;
+  if (all.length < 7) sideFilter = '';
+  const q = sideFilter.trim().toLowerCase();
+  const list = q ? all.filter((s) => (labelFor(s) + ' ' + s.cwd).toLowerCase().includes(q)) : all;
+  const waiting = all.filter((s) => s.status === 'waiting').length;
+  $('#liveCount').textContent = all.length;
+  const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = '⚠ ' + waiting; wc.title = waiting + ' sesi menunggu jawaban Anda';
+  $('#sideFilter').hidden = all.length < 7;
+  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
+  if (box.dataset.h !== html) {
+    const f = box.contains(document.activeElement) ? document.activeElement.dataset?.open : null;
+    box.innerHTML = html; box.dataset.h = html;
+    if (f) box.querySelector(`[data-open="${f}"]`)?.focus();
+  }
+  for (const s of all) { const e = tabs.get('t:' + s.id); if (e) { e.setTitle(labelFor(s)); e.tab.classList.toggle('waiting', s.status === 'waiting'); } }
+  $('#menu').classList.toggle('alert', waiting > 0); $('#menu').dataset.n = waiting || '';
 }
+$('#sf').addEventListener('input', (e) => { sideFilter = e.target.value; renderLive(); });
+$('#manageBtn').onclick = () => { const on = $('#side').classList.toggle('manage'); $('#manageBtn').textContent = on ? 'Selesai' : 'Kelola'; };
+$('#secLive').addEventListener('keydown', (e) => {
+  const r = e.target.closest?.('.row[data-open]'); if (!r || e.target !== r) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTerm(r.dataset.open); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); (e.key === 'ArrowDown' ? r.nextElementSibling : r.previousElementSibling)?.focus(); }
+});
 async function fillTree(dir, box, onFile) {
   const r = await api('/tree?path=' + encodeURIComponent(dir)); const items = await r.json();
   if (!Array.isArray(items)) { box.innerHTML = '<div class="empty">gagal</div>'; return; }
@@ -128,7 +206,9 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=reload]')) return hardReload();
   if (t.closest('[data-act=notify]')) return toggleNotify();
   if (t.closest('[data-act=settings]')) return settingsTab();
+  if (t.closest('[data-act=look]')) return lookTab();
   if (t.closest('[data-act=newsess]')) return chooseFolder();
+  const k = t.closest('[data-kill]'); if (k) return killSession(k.dataset.kill);
   const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
 });
 
@@ -203,7 +283,7 @@ async function toggleNotify() {
   if (p !== 'granted') return toast('Izin notifikasi ditolak', true);
   store.set('notify', true); await notifyOn(); renderNotifyBtn(); toast('Notifikasi aktif');
 }
-function renderNotifyBtn() { const b = $('#notifyBtn'); if (b) b.textContent = store.get('notify', false) ? '🔔 Notifikasi: aktif' : '🔕 Notifikasi: mati'; }
+function renderNotifyBtn() { const b = $('#notifyBtn'); if (!b) return; const on = store.get('notify', false); b.innerHTML = `<span class="ic">${on ? '🔔' : '🔕'}</span><span class="lb">Notif. ${on ? 'aktif' : 'mati'}</span>`; b.title = on ? 'Notifikasi aktif (ketuk untuk mematikan)' : 'Notifikasi mati (ketuk untuk mengaktifkan)'; }
 navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open) openTerm(e.data.open); });
 const waitSince = new Map(), workSince = new Map(), notified = new Set();
 async function maybeNotify(s) {
@@ -219,6 +299,72 @@ async function maybeNotify(s) {
   swReg.showNotification(kind === 'w' ? 'Claude menunggu Anda' : 'Claude selesai', { body: labelFor(s), tag: s.id + kind, data: { id: s.id }, vibrate: [80] });
 }
 
+// Membaca dialog Claude Code dari isi layar terminal -> struktur {title, body, detail, opts, kind}.
+// Dipakai chat dan kartu "Perlu jawaban" di Beranda, jadi keduanya selalu sama.
+const RULE = /^[\s─━═\-_│┃╭╮╰╯┌┐└┘]+$/;
+function readDialog(t) {
+  const lines = t.split('\n').slice(-40).map((l) => l.replace(/\s+$/, ''));
+  const trust = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t);
+  const mcp = !trust && /MCP server/i.test(t) && /Continue without using this MCP server|Use this (and all future )?MCP server/i.test(t);
+  // pilihan = blok baris berindentasi di sekitar baris ❯ TERAKHIR (yang sebelumnya adalah prompt lama di scrollback)
+  const cur = lines.map((l, k) => (/^\s*❯\s+\S/.test(l) ? k : -1)).filter((k) => k >= 0).pop() ?? -1;
+  let a = cur, b = cur;
+  if (cur >= 0) {
+    while (a > 0 && /^\s{2,}\S/.test(lines[a - 1]) && lines[a - 1].trim()) a--;
+    while (b + 1 < lines.length && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to|tab to amend/i.test(lines[b + 1])) b++;
+  }
+  const label = (l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
+  const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode|don.t ask|allow all|during this session|all edits|for this session))/i.test(o);
+  const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
+  const opts = (cur < 0 ? [] : lines.slice(a, b + 1).map(label).filter(Boolean)).map((o) => ({ label: o, rank: good(o) ? 0 : bad(o) ? 2 : 1 }));
+  // pertanyaan = baris tak kosong tepat di atas pilihan; detail = baris di atasnya sampai batas kotak
+  let q = a - 1; while (cur >= 0 && q >= 0 && (!lines[q].trim() || RULE.test(lines[q]))) q--;
+  const det = [];
+  const unbox = (l) => l.replace(/^\s*[│┃]\s?/, '').replace(/\s?[│┃]\s*$/, '');
+  if (cur >= 0) for (let k = q - 1; k >= 0 && det.length < 8; k--) {
+    const l = lines[k];
+    if (/^\s*[╭┌]/.test(l)) break;                       // batas atas kotak
+    if (RULE.test(l)) { if (det.length) break; continue; }  // garis penutup kotak/pemisah di bawah detail dilewati
+    if (!l.trim()) { if (det.length) break; continue; }
+    det.unshift(unbox(l));
+  }
+  const ind = Math.min(...det.map((l) => l.match(/^\s*/)[0].length), 99);
+  let detail = det.map((l) => l.slice(ind === 99 ? 0 : ind)).join('\n');
+  let title = cur >= 0 && q >= 0 ? lines[q].trim() : '', body = '', kind = 'ask';
+  if (trust) {
+    kind = 'trust'; title = 'Percayai folder ini?';
+    body = 'Claude Code bisa membaca, mengubah, dan menjalankan berkas di folder ini. Pilih "Yes" hanya untuk folder Anda sendiri.';
+    const w = lines.findIndex((l) => /Accessing workspace/i.test(l)); detail = w >= 0 ? (lines.slice(w + 1).find((l) => l.trim()) || '').trim() : '';
+  } else if (mcp) {
+    kind = 'mcp'; title = 'MCP server baru ditemukan';
+    body = 'Server MCP bisa menjalankan kode di Mac Anda. Izinkan hanya bila Anda mengenal proyek ini.';
+    detail = (lines.find((l) => /MCP server/i.test(l) && !/Continue without|Use this/i.test(l)) || '').trim();
+  } else if (!title || title.length > 140 || !/[?:]$/.test(title)) {
+    // bukan pertanyaan yang jelas: tampilkan beberapa baris terakhir apa adanya
+    detail = detail || lines.filter((l) => l.trim() && !RULE.test(l)).slice(-6).join('\n');
+    title = 'Claude butuh jawaban Anda';
+  }
+  if (/proceed|allow|permission/i.test(title) && kind === 'ask') kind = 'perm';
+  return { kind, title, body, detail, opts };
+}
+const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label).join('|');
+function dialogHtml(d) {
+  const sorted = [...d.opts].sort((x, y) => x.rank - y.rank); // yang aman/ya di atas, penolakan di bawah
+  const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}</button>`;
+  const opts = sorted.length >= 2 ? sorted.map(btn).join('')
+    : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
+  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}</div></div>`;
+}
+const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
+async function refreshDialogs() {
+  const waiting = state.live.filter((x) => x.status === 'waiting');
+  for (const id of [...dlgs.keys()]) if (!waiting.some((x) => x.id === id)) dlgs.delete(id);
+  let changed = false;
+  await Promise.all(waiting.map(async (x) => {
+    try { const t = await (await api(`/sessions/${x.id}/capture`)).text(); const d = readDialog(t); const k = dkey(d); if (dlgs.get(x.id)?.k !== k) { dlgs.set(x.id, { ...d, k }); changed = true; } } catch {}
+  }));
+  return changed;
+}
 async function refreshLive() {
   const prev = new Map(state.live.map((s) => [s.id, s.status]));
   state.live = await json('/sessions');
@@ -226,10 +372,11 @@ async function refreshLive() {
   let waiting = 0;
   for (const s of state.live) {
     maybeNotify(s);
-    if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu Anda`); navigator.vibrate?.(60); } }
+    if (s.status === 'waiting') { waiting++; if (prev.get(s.id) && prev.get(s.id) !== 'waiting' && current !== 't:' + s.id) { toast(`${labelFor(s)} menunggu jawaban Anda`, true, { label: 'Jawab', run: () => openTerm(s.id) }); navigator.vibrate?.(60); } }
   }
   document.title = (waiting ? `(${waiting}) ` : '') + 'nscc';
-  if (current === 'home') renderHome();
+  await refreshDialogs();
+  if (current === 'home') { renderHome(); refreshStats(); }
 }
 
 // ---------- beranda ----------
@@ -245,24 +392,95 @@ async function runSearch(q, keep) {
   const note = d.ready ? '' : `<div class="empty">⏳ Masih mengindeks percakapan lama (${d.done}/${d.total}). Hasil bisa belum lengkap.</div>`;
   $('#hres').innerHTML = note + (d.results.length ? d.results.map((h) => `<div class="row hit" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${hl(h.title, terms)}</div><div class="snip">${hl(h.snippet, terms)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)} · ${h.hits}× cocok</small></div><span class="badge">lanjutkan</span></div>`).join('') : '<div class="empty">Tidak ada yang cocok.</div>');
 }
+const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : String(n);
+let statsBusy = false, statsAt = 0;
+async function refreshStats(force) {
+  if (statsBusy || (!force && Date.now() - statsAt < 20000)) return; statsBusy = true; statsAt = Date.now();
+  try { state.stats = await json('/stats'); state.stats.account ??= null; if (current === 'home') renderHome(); if (Object.values({ ...state.stats.live, ...state.stats.hist }).some((u) => !u.complete)) setTimeout(() => refreshStats(true), 3000); } catch {} finally { statsBusy = false; }
+}
+function until(ms) {
+  const m = Math.max(0, Math.round((ms - Date.now()) / 60000));
+  if (m < 60) return m + ' mnt';
+  if (m < 2880) return Math.floor(m / 60) + ' j ' + (m % 60) + ' mnt';
+  return Math.floor(m / 1440) + ' hr ' + Math.floor((m % 1440) / 60) + ' j';
+}
+const DAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+function clockAt(ms) {
+  const d = new Date(ms), n = new Date(), hm = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+  const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day0(d) - day0(n)) / 86400000);
+  return (diff === 0 ? 'hari ini' : diff === 1 ? 'besok' : DAYS[d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth() + 1)) + ' pukul ' + hm;
+}
+function countdown(ms) {
+  let t = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+  const d = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60, p = (x) => String(x).padStart(2, '0');
+  return d ? `${d}h ${h}j ${p(m)}m` : h ? `${h}j ${p(m)}m ${p(sec)}d` : `${p(m)}:${p(sec)}`;
+}
+// satu timer untuk semua hitung mundur di halaman: <span data-cd="epochMs" data-done="teks">
+setInterval(() => {
+  for (const el of document.querySelectorAll('[data-cd]')) {
+    const ms = Number(el.dataset.cd);
+    if (ms <= Date.now()) { if (el.dataset.done !== undefined && el.textContent !== el.dataset.done) { el.textContent = el.dataset.done; el.classList.add('ready'); el.dispatchEvent(new CustomEvent('cd-done', { bubbles: true })); } continue; }
+    el.textContent = countdown(ms);
+    el.classList.toggle('soon', ms - Date.now() < 60000);
+  }
+}, 1000);
+function accountCard(a) {
+  if (!a) return '';
+  const one = (label, w) => {
+    if (!w) return '';
+    const pct = Math.min(100, Math.round(w.pct)), lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+    const reset = w.resetsAt && w.resetsAt > Date.now() ? 'reset ' + until(w.resetsAt) + ' lagi' : 'sudah reset';
+    return `<div class="stat"><div class="srow"><span>${label} <b>${pct}%</b> terpakai</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div><div class="srow dim"><span>${reset}</span></div></div>`;
+  };
+  const stale = a.age > 900 ? `<small class="stale">data ${Math.round(a.age / 60)} mnt lalu (diperbarui saat ada sesi Claude yang aktif)</small>` : '';
+  return `<h2>Akun Claude</h2><div class="card acct">${one('Batas 5 jam', a.fiveHour)}${one('Batas mingguan', a.sevenDay)}${stale}</div>`;
+}
+function statBar(u) {
+  if (!u) return '<div class="stat none">belum ada data token</div>';
+  const pct = Math.min(100, Math.round(u.context / u.window * 100)), left = Math.max(0, u.window - u.context);
+  const lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+  const model = u.model.replace(/^claude-/, '');
+  return `<div class="stat"><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>
+    <div class="srow"><span>Konteks <b>${fmtN(u.context)}</b> / ${fmtN(u.window)} (${pct}%)</span><span class="${lvl}">sisa ${fmtN(left)}</span></div>
+    <div class="srow dim"><span>${esc(model)} · ${u.turns} balasan</span><span>${u.complete ? '' : '⏳ '}↓${fmtN(u.input + u.cacheRead + u.cacheWrite)} ↑${fmtN(u.output)}</span></div></div>`;
+}
 function renderHome() {
   const pane = tabs.get('home')?.pane; if (!pane) return;
   if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
-  const live = state.live.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small><div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const ORD = { waiting: 0, working: 1, idle: 2 };
+  const sorted = [...state.live].sort((x, y) => (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
+  const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="grow">${esc(labelFor(s))}</span><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? dialogHtml(d) : '<small>Membaca layar…</small>'}</div>`; }).join('');
+  const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
-  const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small></div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
-  box.innerHTML = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+  const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
+  const html = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
+    <div id="attnBox"></div>
+    ${accountCard(state.stats.account)}
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>
     <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
     <div id="hres">${histQuery ? '' : (hist || '<div class="empty">Belum ada riwayat.</div>')}</div>`;
+  const attnHtml = attn ? `<h2 class="alert">⚠ Perlu jawaban Anda <span class="cnt bad">${state.live.filter((x) => x.status === 'waiting').length}</span></h2><div class="grid attng">${attn}</div>` : '';
+  // Kartu "Perlu jawaban" punya wadah sendiri: tidak ikut digambar ulang saat angka token/hitung mundur berubah.
+  const oldAb = $('#attnBox', box);
+  const setAttn = () => { const el = $('#attnBox', box); if (el && el.dataset.h !== attnHtml && !homePress) { el.innerHTML = attnHtml; el.dataset.h = attnHtml; } };
+  // Gambar ulang hanya bila isi berubah: tombol di bawah jari/kursor tidak boleh hilang di tengah ketukan.
+  if (box.dataset.h === html || homePress) { setAttn(); return; }
+  const hasFocus = box.contains(document.activeElement);
+  if (hasFocus && document.activeElement.tagName !== 'BODY' && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  box.innerHTML = html; box.dataset.h = html;
+  if (oldAb && oldAb.dataset.h === attnHtml) $('#attnBox', box).replaceWith(oldAb); else setAttn();
   if (histQuery) runSearch(histQuery, true);
   box.scrollTop = top;
 }
+let homePress = false; // true selama jari/mouse menekan di Beranda: jangan gambar ulang di bawah ketukan
 function buildHome(pane) {
   const box = document.createElement('div'); box.className = 'home'; pane.append(box);
+  box.addEventListener('pointerdown', () => { homePress = true; });
+  for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => { homePress = false; });
   box.addEventListener('input', (e) => {
     if (e.target.id !== 'hq') return;
     histQuery = e.target.value.trim(); clearTimeout(searchTimer);
@@ -271,6 +489,9 @@ function buildHome(pane) {
   });
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    const sid = t.closest('[data-sid]')?.dataset.sid;
+    if (sid && t.dataset.choose) { const r = await api(`/sessions/${sid}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); else { dlgs.delete(sid); toast('Terkirim ✓'); } setTimeout(refreshLive, 700); return; }
+    if (sid && t.dataset.k) { const r = await api(`/sessions/${sid}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); else dlgs.delete(sid); setTimeout(refreshLive, 700); return; }
     if (t.dataset.kill) return killSession(t.dataset.kill);
     if (t.dataset.new !== undefined) return newSession(state.ws[t.dataset.new].path);
     if (t.dataset.rm !== undefined) {
@@ -319,13 +540,42 @@ function applyMods(d) {
 
 
 // ---------- chat ----------
+function mdInline(t) {
+  return esc(t).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+}
+const TBL_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const tblCells = (l) => { let t = l.trim(); if (t.startsWith('|')) t = t.slice(1); if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1); return t.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|')); };
+function mdText(seg) {
+  const lines = seg.split('\n'), out = []; let buf = [];
+  const flush = () => { if (buf.length) { out.push(buf.join('\n')); buf = []; } };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.includes('|') && i + 1 < lines.length && TBL_SEP.test(lines[i + 1]) && lines[i + 1].includes('-') && tblCells(l).length >= 2) {
+      const head = tblCells(l), al = tblCells(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
+      const rows = []; let k = i + 2;
+      while (k < lines.length && lines[k].includes('|') && lines[k].trim()) rows.push(tblCells(lines[k++]));
+      const cell = (tag, c, x) => `<${tag}${al[x] ? ` style="text-align:${al[x]}"` : ''}>${mdInline(c)}</${tag}>`;
+      flush();
+      out.push(`<div class="tbl"><table><thead><tr>${head.map((c, x) => cell('th', c, x)).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${head.map((_, x) => cell('td', r[x] ?? '', x)).join('')}</tr>`).join('')}</tbody></table></div>`);
+      i = k - 1; continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { buf.push('<hr>'); continue; }
+    const h = l.match(/^(#{1,6}) +(.+)$/); if (h) { buf.push(`<b class="h h${Math.min(h[1].length, 4)}">${mdInline(h[2])}</b>`); continue; }
+    const q = l.match(/^> ?(.*)$/); if (q) { buf.push(`<span class="quote">${mdInline(q[1])}</span>`); continue; }
+    const li = l.match(/^(\s*)[-*] (.+)$/); if (li) { buf.push(`${li[1]}• ${mdInline(li[2])}`); continue; }
+    buf.push(mdInline(l));
+  }
+  flush();
+  return out.join('\n').replace(/\n(<div class="tbl">)/g, '$1').replace(/(<\/table><\/div>)\n/g, '$1');
+}
 function md(src) {
   const parts = String(src).split(/```/);
   return parts.map((seg, i) => {
     if (i % 2) { const nl = seg.indexOf('\n'); return `<pre class="code">${esc(nl >= 0 ? seg.slice(nl + 1) : seg)}</pre>`; }
-    return esc(seg).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-      .replace(/^#{1,4} (.+)$/gm, '<b>$1</b>').replace(/^[-*] (.+)$/gm, '• $1')
-      .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    return mdText(seg);
   }).join('');
 }
 const TOOL_ICON = { Bash: '⌘', Read: '📖', Edit: '✏️', Write: '📝', Grep: '🔎', Glob: '🔎', WebFetch: '🌐', WebSearch: '🌐', Task: '🤖', Agent: '🤖' };
@@ -356,6 +606,8 @@ function renderMsg(m) {
     flush();
     if (b.t === 'text') html += `<div class="bubble ${m.role}">${md(b.text)}</div>`;
     else if (b.t === 'image') html += `<div class="tool"><span>🖼 gambar</span></div>`;
+    else if (b.t === 'compact') html += `<details class="compact"><summary>🗜 Percakapan diringkas (compact) — ketuk untuk lihat ringkasan</summary><div class="cbody">${esc(b.text || '')}</div></details>`;
+    else if (b.t === 'local') html += `<div class="local${b.err ? ' err' : ''}"><span>⎿</span><div>${esc(b.text || '')}</div></div>`;
   }
   flush();
   el.innerHTML = html; return el;
@@ -368,16 +620,51 @@ function buildChat(id, pane, getStatus, send) {
     <div class="tray" hidden></div>
     <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
-    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button></div>`;
+    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button><button data-t="/proxy-force">🚨 /proxy-force</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
   let run = null;
+  // Path berkas di balasan Claude jadi tautan ke pratinjau panel kanan (hanya yang benar-benar ada di workspace).
+  const refCache = new Map();
+  const PATH_RE = /(?:~\/|\.{1,2}\/|\/)?[\w@+-][\w.@+-]*(?:\/[\w.@+-]+)+\/?|\b[\w@+-][\w.@+-]*\.(?:pdf|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|png|jpe?g|gif|webp|svg|md|txt|json|html?|css|js|mjs|ts|tsx|jsx|py|php|dart|sh|ya?ml|csv|sql|env)\b/g;
+  const looksPath = (t) => t.length < 300 && (t.includes('/') || /\.[A-Za-z0-9]{1,5}$/.test(t)) && !/^(https?:)?\/\//.test(t) && /^[~\/.\w@+-][\w.@+\/~-]*$/.test(t);
+  async function linkify(el) {
+    const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return;
+    const slots = [];
+    el.querySelectorAll('.bubble.assistant').forEach((b) => {
+      b.querySelectorAll('code').forEach((c) => { if (!c.closest('pre, a') && looksPath(c.textContent.trim())) slots.push({ node: c, text: c.textContent.trim() }); });
+      const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('pre, a, code, .fref') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+      for (let n; (n = w.nextNode());) { PATH_RE.lastIndex = 0; if (PATH_RE.test(n.nodeValue)) slots.push({ node: n }); }
+    });
+    if (!slots.length) return;
+    const want = new Set();
+    for (const s of slots) { if (s.text) want.add(s.text); else for (const m of s.node.nodeValue.matchAll(PATH_RE)) want.add(m[0]); }
+    const need = [...want].filter((p) => !refCache.has(cwd + '\n' + p));
+    if (need.length) { try { const r = await json('/resolve', 'POST', { cwd, paths: need }); for (const p of need) refCache.set(cwd + '\n' + p, r[p] || null); } catch { return; } }
+    const info = (p) => refCache.get(cwd + '\n' + p);
+    const mk = (text, r, tag) => { const a = document.createElement(tag); a.className = 'fref'; a.dataset.p = r.abs; a.dataset.dir = r.dir ? '1' : ''; a.textContent = text; a.title = 'Buka pratinjau'; return a; };
+    for (const s of slots) {
+      if (!s.node.isConnected) continue;
+      if (s.text) { const r = info(s.text); if (r) s.node.replaceWith(mk(s.node.textContent, r, 'code')); continue; }
+      const val = s.node.nodeValue, frag = document.createDocumentFragment(); let last = 0, hit = false;
+      for (const m of val.matchAll(PATH_RE)) {
+        const r = info(m[0]); if (!r) continue;
+        hit = true; frag.append(val.slice(last, m.index), mk(m[0], r, 'span')); last = m.index + m[0].length;
+      }
+      if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
+    }
+  }
+  feed.addEventListener('click', (e) => {
+    const a = e.target.closest('.fref'); if (!a) return;
+    e.preventDefault(); pane._dock?.open(a.dataset.p, !!a.dataset.dir);
+  });
   function decorate(el) {
+    linkify(el).catch(() => {});
     const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return el;
     el.querySelectorAll('.bubble.user').forEach((b) => {
-      b.innerHTML = b.innerHTML.replace(/@(\.nscc-uploads\/[\w.-]+)/g, (_, rel) => {
-        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(cwd + '/' + rel);
+      b.innerHTML = b.innerHTML.replace(/@(?:&quot;|")?((?:\/[^\n"<]*?)?\.nscc-uploads\/[\w.-]+)(?:&quot;|")?/g, (_, rel) => {
+        const nm = rel.split('/').pop().replace(/^[a-z0-9]+-/, ''), url = fileUrl(rel.startsWith('/') ? rel : cwd + '/' + rel);
         return /\.(png|jpe?g|gif|webp)$/i.test(rel) ? `<a class="thumb" href="${url}" target="_blank"><img src="${url}" alt="${esc(nm)}"></a>` : `<a class="chip" href="${url}" target="_blank">📄 ${esc(nm)}</a>`;
       });
     });
@@ -430,10 +717,10 @@ function buildChat(id, pane, getStatus, send) {
       else if (typing) feed.append(typing);
       if (st === 'waiting') {
         const t = await (await api(`/sessions/${id}/capture`)).text();
-        const tail = t.split('\n').filter((l) => l.trim()).slice(-12).join('\n');
         ask.hidden = false;
-        ask.innerHTML = `<div class="path">Claude butuh jawaban Anda:</div><pre>${esc(tail)}</pre><div class="foot"><button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Escape" class="danger">Tolak / Esc</button><button data-k="Enter">Enter</button></div>`;
-      } else ask.hidden = true;
+        const dd = readDialog(t), k = dkey(dd);
+        if (ask.dataset.k !== k) { ask.innerHTML = dialogHtml(dd); ask.dataset.k = k; }
+      } else { ask.hidden = true; ask.dataset.k = ''; }
     } catch {}
     busy = false;
   }
@@ -457,7 +744,7 @@ function buildChat(id, pane, getStatus, send) {
         const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'gagal');
-        a.rel = j.rel; a.state = 'ok';
+        a.rel = j.rel; a.abs = j.abs || j.rel; a.state = 'ok';
       } catch (err) { a.state = 'err'; a.msg = err.message; }
       drawTray();
     }
@@ -467,12 +754,16 @@ function buildChat(id, pane, getStatus, send) {
     if (atts.some((a) => a.state === 'up')) return toast('Tunggu unggahan selesai…');
     const ok = atts.filter((a) => a.state === 'ok');
     if (!text && !ok.length) return;
-    const refs = ok.map((a) => '@' + a.rel).join(' ');
+    // Path absolut: Claude bisa saja sudah pindah folder dari cwd awal sesi, jadi path relatif tidak ketemu.
+    const refs = ok.map((a) => (/\s/.test(a.abs) ? `@"${a.abs}"` : '@' + a.abs)).join(' ');
     const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
-    const r = await api(`/sessions/${id}/input`, 'POST', { text: full });
-    if (!r.ok) return toast('Gagal mengirim', true);
+    let r, why = '';
+    try { r = await api(`/sessions/${id}/input`, 'POST', { text: full }); } catch (e) { why = e.message === 'unauthorized' ? 'Sesi login habis, masuk lagi' : 'Server tidak terjangkau (jaringan putus atau nscc sedang restart)'; }
+    if (r && !r.ok) { const j = await r.json().catch(() => ({})); why = j.error || (r.status === 502 || r.status === 503 || r.status === 504 ? 'Server sedang restart, coba lagi sebentar lagi' : 'Server menolak (kode ' + r.status + ')'); }
+    if (why) { checkVersion(); toast('Gagal mengirim: ' + why + '. Pesan Anda tidak hilang.', true); return false; }
     atts.length = 0; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
+    return true;
   }
   fileIn.addEventListener('change', () => { const fs = [...fileIn.files]; if (!fs.length) return; toast(fs.length === 1 ? `Mengunggah ${fs[0].name || 'berkas'}…` : `Mengunggah ${fs.length} berkas…`); attach(fs); fileIn.value = ''; });
   tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
@@ -490,8 +781,9 @@ function buildChat(id, pane, getStatus, send) {
     if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
-    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); await submit(v); ta.focus(); return; }
-    if (t.dataset.k) { await api(`/sessions/${id}/keys`, 'POST', { keys: [t.dataset.k] }); ask.hidden = true; setTimeout(poll, 500); return; }
+    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); const sent = await submit(v); if (sent === false && !ta.value) { ta.value = v; grow(); } ta.focus(); return; }
+    if (t.dataset.choose) { const r = await api(`/sessions/${id}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); ask.hidden = true; setTimeout(poll, 600); return; }
+    if (t.dataset.k) { const r = await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); ask.hidden = true; setTimeout(poll, 500); return; }
     if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
     const q = t.dataset.q; if (!q) return;
     if (q.startsWith('/')) return submit(q);
@@ -505,7 +797,7 @@ function termTab(id, title) {
     const sess = state.live.find((x) => x.id === id);
     pane.classList.add('split');
     const main = document.createElement('div'); main.className = 'smain'; pane.append(main);
-    const dock = buildDock(sess?.cwd, pane);
+    const dock = buildDock(sess?.cwd, pane); pane._dock = dock;
     pane.append(dock.resizer, dock.el);
     const wrap = document.createElement('div'); wrap.className = 'termwrap'; wrap.hidden = true;
     entry.mode = store.get('mode', 'chat');
@@ -527,7 +819,8 @@ function termTab(id, title) {
     seg.addEventListener('click', (e) => { const m = e.target.dataset.m; if (m === 'files') return dock.toggle(); if (m === 'more') return fab.querySelector('[data-f=tools]').click(); if (m) setMode(m); });
 
     let fontSize = store.get('font', coarse ? 13 : 14);
-    const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#4c8dff', selectionBackground: '#33507a' } });
+    const term = new Terminal({ fontSize, cursorBlink: true, scrollback: 0, allowProposedApi: true, macOptionIsMeta: true, theme: termTheme() });
+    const onTheme = () => { term.options.theme = termTheme(); }; window.addEventListener('themechange', onTheme);
     const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(wrap);
 
     let ws, closed = false, retry = 0, scrolled = false, chain = Promise.resolve(), pending = 0, lastSize = '';
@@ -621,7 +914,7 @@ function termTab(id, title) {
         };
       });
     });
-    return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); term.dispose(); if (activeTerm === api_) activeTerm = null; };
+    return () => { chat.dispose(); closed = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', vis); ws?.close(); window.removeEventListener('themechange', onTheme); term.dispose(); if (activeTerm === api_) activeTerm = null; };
   });
 }
 // Panel kanan tiap sesi: pohon berkas folder sesi + pratinjau (editor / gambar / PDF)
@@ -643,7 +936,7 @@ function buildDock(cwd, pane) {
     tree.hidden = true; prev.hidden = false; back.hidden = false; title.textContent = base(p);
     dockTarget = { show(key, ttl, build) {
       const holder = document.createElement('div'); holder.className = 'pane on'; prev.append(holder);
-      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄] /u, '')) };
+      const entry = { dirty: false, dispose() {}, setTitle: (t) => (title.textContent = t.replace(/^[🖼📄🎬🎵] /u, '')) };
       const d = build(holder, entry); if (typeof d === 'function') entry.dispose = d;
       cur = { entry, dispose: () => entry.dispose() };
     } };
@@ -659,7 +952,12 @@ function buildDock(cwd, pane) {
     resizer.addEventListener('pointermove', move); resizer.addEventListener('pointerup', up);
   });
   if (store.get('dockopen', false) && innerWidth > 900) setOpen(true);
-  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')) };
+  const openPath = async (p, isDir) => {
+    setOpen(true);
+    if (isDir) { if (!(await clearPrev())) return; prev.hidden = true; tree.hidden = false; back.hidden = true; title.textContent = base(p); tree.innerHTML = '<div class="empty">Memuat…</div>'; fillTree(p, tree, (q, n) => { tree.querySelectorAll('.n.sel').forEach((x) => x.classList.remove('sel')); n.classList.add('sel'); open(q); }); return; }
+    open(p);
+  };
+  return { el, resizer, toggle: () => setOpen(!pane.classList.contains('dock-open')), open: openPath };
 }
 
 function textTab(id) {
@@ -673,12 +971,14 @@ function textTab(id) {
 }
 
 // ---------- berkas: editor, gambar, PDF ----------
-const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : '·';
+const VIDEO_RE = /\.(mp4|m4v|mov|webm)$/i, AUDIO_RE = /\.(mp3|m4a|wav|ogg)$/i;
+const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : VIDEO_RE.test(n) ? '🎬' : AUDIO_RE.test(n) ? '🎵' : '·';
 const fileUrl = (p) => '/api/file?path=' + encodeURIComponent(p);
 function openFile(p) {
   const name = base(p);
   if (/\.(png|jpe?g|gif|webp|svg)$/i.test(p)) return imageTab(p, name);
   if (/\.pdf$/i.test(p)) return pdfTab(p, name);
+  if (VIDEO_RE.test(p) || AUDIO_RE.test(p)) return mediaTab(p, name, VIDEO_RE.test(p));
   editorTab(p, name);
 }
 function imageTab(p, name) {
@@ -687,6 +987,13 @@ function imageTab(p, name) {
     const box = $('.imgbox', pane); const img = $('img', pane);
     img.onerror = () => (box.innerHTML = '<div class="msg">Gagal memuat gambar.</div>');
     pane.onclick = (e) => { if (e.target.dataset.z || e.target === img) box.classList.toggle('actual'); };
+  });
+}
+function mediaTab(p, name, video) {
+  openTab('f:' + p, (video ? '🎬 ' : '🎵 ') + name, (pane) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(name)}</div><a class="sm dl" href="${fileUrl(p)}" download="${esc(name)}">Unduh</a></div><div class="mediabox"><${video ? 'video' : 'audio'} controls playsinline preload="metadata" src="${fileUrl(p)}"></${video ? 'video' : 'audio'}></div>`;
+    const el = $(video ? 'video' : 'audio', pane);
+    el.onerror = () => { $('.mediabox', pane).innerHTML = '<div class="msg">Format ini tidak bisa diputar di browser ini. Coba “Unduh”.</div>'; };
   });
 }
 function pdfTab(p, name) {
@@ -751,7 +1058,7 @@ function editorTab(p, name) {
       const r = await api('/file?path=' + encodeURIComponent(p));
       if (!r.ok) { host.innerHTML = `<div class="msg">${esc((await r.json()).error || 'gagal')}</div>`; return; }
       saved = await r.text(); host.innerHTML = '';
-      editor = monaco.editor.create(host, { value: saved, theme: 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
+      editor = monaco.editor.create(host, { value: saved, theme: isLightTheme() ? 'vs' : 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);
       editor.onDidChangeModelContent(() => { const d = editor.getValue() !== saved; entry.dirty = d; saveBtn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
     });
@@ -794,18 +1101,95 @@ async function showPair() {
 }
 
 
+// ---------- tampilan & tema (preferensi per perangkat, disimpan di browser) ----------
+const THEMES = [
+  { id: 'sistem', n: 'Ikuti sistem', d: 'Terang/gelap mengikuti perangkat', bg: 'linear-gradient(90deg,#0d1117 50%,#f4f5f7 50%)', p: '#888', a: '#4c8dff' },
+  { id: 'gelap', n: 'Gelap', d: 'Bawaan, nyaman untuk malam', bg: '#0d1117', p: '#151b23', a: '#4c8dff' },
+  { id: 'hitam', n: 'Hitam (AMOLED)', d: 'Hitam pekat, hemat baterai OLED', bg: '#000', p: '#0c0c0e', a: '#5b9dff' },
+  { id: 'senja', n: 'Senja', d: 'Ungu lembut, kontras tidak keras', bg: '#1e1e2e', p: '#262637', a: '#89b4fa' },
+  { id: 'terang', n: 'Terang', d: 'Putih bersih untuk siang hari', bg: '#f4f5f7', p: '#ffffff', a: '#2563eb' },
+  { id: 'kertas', n: 'Kertas', d: 'Krem hangat, enak untuk baca lama', bg: '#f2ead7', p: '#faf5e8', a: '#b45309' },
+];
+const LIGHT = new Set(['terang', 'kertas']);
+const resolvedTheme = () => { const t = store.get('theme', 'sistem'); return t === 'sistem' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'terang' : 'gelap') : t; };
+const isLightTheme = () => LIGHT.has(document.documentElement.dataset.theme);
+function termTheme() {
+  const c = getComputedStyle(document.documentElement), v = (k) => c.getPropertyValue(k).trim();
+  return { background: v('--term-bg') || '#0d1117', foreground: v('--term-fg') || '#e6edf3', cursor: v('--acc') || '#4c8dff', selectionBackground: v('--term-sel') || '#33507a' };
+}
+function applyPrefs() {
+  const h = document.documentElement;
+  h.dataset.theme = resolvedTheme();
+  for (const k of ['text', 'sw', 'width', 'density', 'panel']) { const v = store.get(k, ''); if (v) h.dataset[k] = v; else h.removeAttribute('data-' + k); }
+  if (store.get('rail', false)) h.dataset.side = 'rail'; else h.removeAttribute('data-side');
+  if (store.get('swipe', 'on') === 'off') h.dataset.swipe = 'off'; else h.removeAttribute('data-swipe');
+  const bg = getComputedStyle(h).getPropertyValue('--panel').trim(); if (bg) $('#tcolor')?.setAttribute('content', bg);
+  try { window.monaco?.editor.setTheme(isLightTheme() ? 'vs' : 'vs-dark'); } catch {}
+  window.dispatchEvent(new Event('themechange'));
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (store.get('theme', 'sistem') === 'sistem') applyPrefs(); });
+$('#railBtn').onclick = () => { store.set('rail', !store.get('rail', false)); applyPrefs(); $('#railBtn').textContent = store.get('rail', false) ? '»' : '«'; };
+$('#railBtn').textContent = store.get('rail', false) ? '»' : '«';
+function lookTab() {
+  openTab('look', '🎨 Tampilan', (pane) => {
+    const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
+    const seg = (key, def, opts) => `<div class="opts" role="group">${opts.map(([v, n, d]) => `<button class="opt" data-pref="${key}" data-val="${v}" aria-pressed="${store.get(key, def) === v}" ${d ? `title="${esc(d)}"` : ''}>${esc(n)}</button>`).join('')}</div>`;
+    const draw = () => {
+      const cur = store.get('theme', 'sistem');
+      box.innerHTML = `
+        <h2>Tema</h2>
+        <div class="tgrid">${THEMES.map((t) => `<button class="tcard" data-pref="theme" data-val="${t.id}" aria-pressed="${cur === t.id}"><span class="pv" style="background:${t.bg}"><i style="background:${t.p}"></i><b style="background:${t.a}"></b></span><span class="tn">${esc(t.n)}</span><small>${esc(t.d)}</small></button>`).join('')}</div>
+        <h2>Ukuran teks</h2>${seg('text', '', [['kecil', 'Kecil'], ['', 'Normal'], ['besar', 'Besar'], ['sangat', 'Sangat besar']])}
+        <h2>Lebar kolom percakapan</h2>
+        ${seg('width', '', [['', 'Otomatis', 'Menyesuaikan lebar layar'], ['sempit', 'Sempit'], ['nyaman', 'Nyaman'], ['lebar', 'Lebar'], ['penuh', 'Penuh']])}
+        <div class="empty">Otomatis: kolom ±74% lebar area chat (min 680, maks 1180 px) — layar lebar tetap terisi tanpa baris yang terlalu panjang.</div>
+        <h2>Panel sesi di HP</h2>
+        ${seg('panel', 'kiri', [['kiri', '◀ Kiri'], ['kanan', 'Kanan ▶']])}
+        ${seg('swipe', 'on', [['on', 'Geser untuk membuka'], ['off', 'Hanya tombol ☰']])}
+        <div class="empty">Kanan lebih dekat ke jempol kanan. Geser dari tepi layar atau dari bilah Chat/Terminal. Di Android, bila geseran tepi memicu tombol kembali sistem, geser dari bilah Chat/Terminal atau ubah sensitivitas gestur kembali di pengaturan HP.</div>
+        <h2>Sidebar (laptop)</h2>
+        ${seg('sw', '', [['ramping', 'Ramping'], ['', 'Normal'], ['lebar', 'Lebar']])}
+        <div class="empty">Di laptop, tombol <b>«</b> di sidebar mengecilkannya jadi rel ikon.</div>
+        <h2>Kepadatan <small class="dimtag">(hanya untuk mouse/laptop)</small></h2>
+        ${seg('density', '', [['', 'Nyaman'], ['rapat', 'Rapat']])}
+        <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
+        <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
+    };
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
+      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
+      if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();
+    });
+    draw();
+  });
+}
+
 // ---------- pengaturan: akun & model ----------
 function settingsTab() {
   openTab('settings', '⚙ Akun & Model', (pane) => {
     const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
     let data = null, models = null, modelErr = '', q = '';
-    const load = async () => { data = await json('/settings'); draw(); };
+    const load = async () => { data = await json('/settings'); if (!(document.activeElement && box.contains(document.activeElement) && /INPUT|SUMMARY/.test(document.activeElement.tagName))) draw(); };
+    box.addEventListener('cd-done', () => setTimeout(load, 1500));
+    const poll = setInterval(() => { if (!box.isConnected) clearInterval(poll); else if (!document.hidden) load().catch(() => {}); }, 30000);
+    const winRow = (label, w) => {
+      if (!w) return `<div class="srow dim"><span>${label}: belum ada data</span></div>`;
+      const live = w.resetAt > Date.now(), pct = live ? Math.min(100, w.pct) : 0, lvl = pct >= 85 ? 'bad' : pct >= 65 ? 'warn' : 'ok';
+      return `<div class="srow"><span>${label} <b>${pct}%</b>${live ? '' : ' (sudah reset)'}</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>${live ? `<div class="srow dim"><span>reset ${clockAt(w.resetAt)}</span><span data-cd="${w.resetAt}" data-done="sudah reset">${countdown(w.resetAt)}</span></div>` : ''}`;
+    };
+    const accRow = (a) => {
+      const cool = a.cooldownUntil > Date.now(), L = a.limits;
+      return `<div class="row2 acc"><span class="dot ${cool ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div>
+        <small>${cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai'}</small>
+        ${L ? winRow('5 jam', L.fiveHour) + winRow('Mingguan', L.sevenDay) + `<small>data ${Math.max(1, Math.round((Date.now() - L.updatedAt) / 60000))} mnt lalu</small>` : '<small>Limit belum terbaca — muncul setelah akun ini dipakai sekali.</small>'}</div>
+        ${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`;
+    };
     function draw() {
       const f = data.fallback, kept = q;
       box.innerHTML = `
         <h2>Akun Claude</h2>
         <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
-        <div class="list2">${data.accounts.map((a) => `<div class="row2"><span class="dot ${a.cooling ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div><small>${a.cooling ? `cooldown ${a.cooling}s` : 'siap'}</small></div>${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
+        <div class="list2">${data.accounts.map(accRow).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
         <details class="addacc"><summary>＋ Tambah akun</summary>
           <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
           <input type="text" id="accName" placeholder="Nama akun (mis. kantor)" autocapitalize="off"><input type="password" id="accTok" placeholder="Token (sk-ant-oat…)" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -873,6 +1257,7 @@ async function checkVersion() {
 }
 $('#updateBtn').onclick = hardReload;
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+setInterval(() => { if (!document.hidden) checkVersion(); }, 60000); // HP yang dibiarkan terbuka tetap tahu ada versi baru
 checkVersion(); setInterval(checkVersion, 60000);
 
 // ---------- login & start ----------
@@ -886,7 +1271,7 @@ $('#loginForm').onsubmit = (e) => { e.preventDefault(); doLogin($('#tok').value.
 
 let started = false, pollers = [];
 async function start() {
-  if (!started) { started = true; buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
+  if (!started) { started = true; applyPrefs(); buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
   try {
     [state.ws, state.live, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/history')]);
   } catch { return; }

@@ -25,7 +25,8 @@ export class ProxyServer {
   private sessionModels = new Map<string, string>();
   private lastClientModels = new Map<string, string>();
   private sessionAccounts = new Map<string, string>();
-  private slashCommands = new SlashCommandHandler(this.sessionModels, this.sessionAccounts);
+  private forcedSessions = new Set<string>();
+  private slashCommands = new SlashCommandHandler(this.sessionModels, this.sessionAccounts, this.forcedSessions);
 
   constructor() {
     this.app.use(express.json({ limit: '50mb' }));
@@ -97,6 +98,10 @@ export class ProxyServer {
         res.json({ text });
         return;
       }
+      if (command === 'proxy-force') {
+        res.json({ text: this.slashCommands.executeProxyForce(args, sessionId, config) });
+        return;
+      }
       if (command === 'proxy-account') {
         const text = this.slashCommands.executeProxyAccount(args, true, sessionId);
         res.json({ text });
@@ -162,6 +167,12 @@ export class ProxyServer {
         return;
       }
 
+      const proxyForceArg = this.slashCommands.extractCommandArg(lastUserMsg, 'proxy-force');
+      if (proxyForceArg !== null) {
+        this.slashCommands.handleProxyForce(req, res, proxyForceArg, sessionId, config);
+        return;
+      }
+
       const proxyAccountArg = this.slashCommands.extractCommandArg(lastUserMsg, 'proxy-account');
       if (proxyAccountArg !== null) {
         this.slashCommands.handleProxyAccount(req, res, proxyAccountArg, sessionId);
@@ -172,10 +183,15 @@ export class ProxyServer {
       // so they never enter subsequent turns' context.
       if (Array.isArray(req.body.messages)) {
         req.body.messages = this.slashCommands.sanitizeConversationHistory(req.body.messages);
+        const norm = this.slashCommands.normalizeSystemMessages(req.body.messages);
+        if (norm.folded) {
+          req.body.messages = norm.messages;
+          Logger.log(`🧩 [session ${sessionId}] folded ${norm.folded} mid-conversation system message(s) into user turns`);
+        }
       }
 
       // Check if Direct Fallback Mode is forced (per-session via -f or globally in config)
-      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback);
+      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback || this.forcedSessions.has(sessionId));
 
       if (!isForceFallback) {
         // 1. Try Primary Upstream (Anthropic Direct API, with auto account rotation on rate limit / auth expiry)
@@ -185,6 +201,7 @@ export class ProxyServer {
 
           if (upstreamResponse.ok) {
             Logger.log(`Upstream Anthropic HTTP ${upstreamResponse.status} OK (${Date.now() - startTime}ms)${currentAccount ? ` [account: ${currentAccount.name}]` : ''}`, isVerbose);
+            this.noteLimits(currentAccount?.name, upstreamResponse);
             await this.relayAnthropicResponse(req, res, upstreamResponse, 'Anthropic');
             return;
           }
@@ -218,11 +235,16 @@ export class ProxyServer {
             Logger.log(`⚠️ Anthropic returned HTTP ${upstreamResponse.status}${currentAccount ? ` on "${currentAccount.name}"` : ''}! Body: ${rateLimitBody} | Headers: ${JSON.stringify(rlHeaders)}`);
 
             while (currentAccount) {
+              const lim = AccountManager.parseLimits((n) => upstreamResponse.headers.get(n));
+              if (lim) AccountManager.recordLimits(currentAccount.name, lim);
+              // the window that actually rejected us decides when the account is usable again
+              const blocked = [lim?.fiveHour, lim?.sevenDay].filter((w) => w && (w.status === 'rejected' || w.pct >= 100)).map((w) => w!.resetAt);
               const nextAccount = AccountManager.markRateLimitedAndRotate(
                 currentAccount.name,
                 upstreamResponse.headers.get('retry-after'),
                 Date.now(),
-                sessionId === 'default'
+                sessionId === 'default',
+                blocked.length ? Math.max(...blocked) : undefined
               );
               if (!nextAccount) {
                 Logger.log('⚠️ All configured Claude accounts are unavailable — falling back to fallback provider');
@@ -234,6 +256,7 @@ export class ProxyServer {
               Logger.notify('nscc Account Switch', `Switched to Claude account: ${nextAccount.name}`);
 
               upstreamResponse = await this.forwardToAnthropic(req, nextAccount.token);
+              this.noteLimits(nextAccount.name, upstreamResponse);
               if (upstreamResponse.ok) {
                 Logger.log(`✅ Rotated Claude account "${nextAccount.name}" succeeded (HTTP ${upstreamResponse.status})`);
                 await this.relayAnthropicResponse(req, res, upstreamResponse, `Rotated account "${nextAccount.name}"`);
@@ -250,8 +273,19 @@ export class ProxyServer {
               currentAccount = nextAccount;
             }
           } else if (!upstreamResponse.ok) {
-            let errBody = '';
-            try { errBody = (await upstreamResponse.text()).slice(0, 300); } catch {}
+            let fullBody = '';
+            try { fullBody = await upstreamResponse.text(); } catch {}
+            const errBody = fullBody.slice(0, 300);
+            // A malformed/oversized request fails the same way anywhere — relay it instead of hanging on the fallback.
+            const structural = upstreamResponse.status === 400 && /"message":"(messages\.\d+:|prompt is too long)/.test(fullBody);
+            if (structural) {
+              const idx = Number(fullBody.match(/messages\.(\d+):/)?.[1]);
+              const msgs: any[] = Array.isArray(req.body?.messages) ? req.body.messages : [];
+              const around = Number.isFinite(idx) ? msgs.slice(Math.max(0, idx - 2), idx + 2).map((m, k) => `#${Math.max(0, idx - 2) + k}:${m?.role}`).join(' ') : '';
+              Logger.log(`⛔ [session ${sessionId}] Anthropic rejected the request structure (HTTP 400, ${msgs.length} msgs${around ? `, around: ${around}` : ''}) — relaying the error, NOT falling back: ${errBody}`);
+              res.status(400).type('application/json').send(fullBody);
+              return;
+            }
             Logger.log(`⚠️ Anthropic returned unexpected HTTP ${upstreamResponse.status} (not a rate limit) — falling back: ${errBody}`);
           }
         } catch (err: any) {
@@ -496,6 +530,11 @@ export class ProxyServer {
   private static readonly SKIP_FORWARD_HEADERS = new Set([
     'host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding',
   ]);
+
+  private noteLimits(name: string | undefined, r: globalThis.Response): void {
+    if (!name) return;
+    try { AccountManager.recordLimits(name, AccountManager.parseLimits((n) => r.headers.get(n))); } catch {}
+  }
 
   private async relayAnthropicResponse(
     req: Request,

@@ -13,7 +13,8 @@ import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
-import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, sendText, sessionExists } from './sessions.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
+import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
 
@@ -205,7 +206,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const cfg = ConfigManager.loadConfig();
     const now = Date.now();
     return {
-      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooling: a.cooldownUntil && a.cooldownUntil > now ? Math.ceil((a.cooldownUntil - now) / 1000) : 0 })),
+      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
+      now,
       fallback: { provider: cfg.fallback.provider, baseUrl: cfg.fallback.baseUrl, model: cfg.fallback.model, hasKey: Boolean(cfg.fallback.apiKey), enabled: cfg.fallback.enabled, forceFallback: cfg.fallback.forceFallback },
       presets: Object.keys(PROVIDER_PRESETS),
     };
@@ -320,12 +322,14 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
   api.post('/sessions/:id/input', async (req, res) => {
     const text = req.body?.text;
-    if (!sessionExists(req.params.id) || typeof text !== 'string' || !text.length || text.length > 20000) return res.status(400).json({ error: 'input tidak valid' });
+    if (!sessionExists(req.params.id)) return res.status(404).json({ error: 'sesi sudah tidak ada (mungkin sudah dimatikan atau Mac restart)' });
+    if (typeof text !== 'string' || !text.length) return res.status(400).json({ error: 'pesan kosong' });
+    if (text.length > 20000) return res.status(413).json({ error: `pesan terlalu panjang (${text.length.toLocaleString('id-ID')} karakter, batas 20.000). Lampirkan sebagai berkas saja` });
     try {
       await sendText(req.params.id, text, req.body?.enter !== false);
       res.json({ ok: true });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      res.status(/dialog tepercaya/.test(e.message) ? 409 : 500).json({ error: e.message });
     }
   });
   api.post('/sessions/:id/keys', (req, res) => {
@@ -334,6 +338,15 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     try {
       sendKeys(req.params.id, keys.map(String));
       res.json({ ok: true });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.post('/sessions/:id/choose', (req, res) => {
+    const label = req.body?.label;
+    if (!sessionExists(req.params.id) || typeof label !== 'string' || !label.trim() || label.length > 120) return res.status(400).json({ error: 'input tidak valid' });
+    try {
+      res.json({ ok: chooseOption(req.params.id, label.trim()) });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -361,6 +374,20 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       res.status(400).json({ error: 'tidak bisa membuka folder' });
     }
   });
+  // Token/context statistics for the home screen: live sessions by tmux id, history by transcript id.
+  api.get('/stats', async (_req, res) => {
+    const live: Record<string, any> = {};
+    for (const s of listLive()) {
+      const u = usageOf(transcriptPath(s.id));
+      if (u) live[s.id] = u;
+    }
+    const hist: Record<string, any> = {};
+    for (const h of (await listHistory(state.hiddenHistory)).slice(0, 20)) {
+      const u = usageOf(historyFile(h.id));
+      if (u) hist[h.id] = u;
+    }
+    res.json({ live, hist, account: accountUsage() });
+  });
   api.get('/history', async (_req, res) => res.json(await listHistory(state.hiddenHistory)));
   api.get('/history/search', async (req, res) => {
     historyIndex.refresh().catch(() => {}); // pick up newly written messages without blocking this request
@@ -375,6 +402,23 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.json({ ok: true });
   });
 
+  // Which of these path-looking strings from a chat message really exist inside a workspace? (~ and relative paths allowed)
+  api.post('/resolve', (req, res) => {
+    const cwd = String(req.body?.cwd ?? '');
+    const list: unknown[] = Array.isArray(req.body?.paths) ? req.body.paths.slice(0, 60) : [];
+    const out: Record<string, { abs: string; dir: boolean } | null> = {};
+    for (const p of list) {
+      if (typeof p !== 'string' || p.length > 400) continue;
+      const full = p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : path.resolve(cwd, p);
+      const abs = resolveInside(full, roots());
+      try {
+        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory() } : null;
+      } catch {
+        out[p] = null;
+      }
+    }
+    res.json(out);
+  });
   api.get('/tree', (req, res) => {
     const dir = resolveInside(String(req.query.path ?? ''), roots());
     if (!dir) return res.status(403).json({ error: 'di luar workspace' });
@@ -390,7 +434,25 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const mime = mimeFor(f);
     if (mime) {
       res.setHeader('Content-Type', mime);
-      return fs.createReadStream(f).pipe(res);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const size = fs.statSync(f).size;
+      // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+      if (m && (m[1] || m[2])) {
+        let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+        let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+        start = Math.max(0, start);
+        end = Math.min(end, size - 1);
+        if (start > end || start >= size) {
+          res.setHeader('Content-Range', `bytes */${size}`);
+          return res.status(416).end();
+        }
+        res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+        res.setHeader('Content-Length', end - start + 1);
+        return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
+      }
+      res.setHeader('Content-Length', size);
+      return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
     }
     if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar' });
     res.type('text/plain').send(fs.readFileSync(f, 'utf8'));

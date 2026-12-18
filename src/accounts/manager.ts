@@ -7,6 +7,14 @@ export interface ClaudeAccount {
   token: string;
   addedAt: string;
   cooldownUntil?: number;
+  /** Last limit snapshot seen in Anthropic response headers (percent 0-100, reset = epoch ms). */
+  limits?: AccountLimits;
+}
+
+export interface AccountLimits {
+  fiveHour?: { pct: number; resetAt: number; status?: string };
+  sevenDay?: { pct: number; resetAt: number; status?: string };
+  updatedAt: number;
 }
 
 export interface AccountsStore {
@@ -133,11 +141,36 @@ export class AccountManager {
     return undefined;
   }
 
+  /** Parse `anthropic-ratelimit-unified-*` headers into a limit snapshot (undefined if none present). */
+  public static parseLimits(get: (name: string) => string | null | undefined, now = Date.now()): AccountLimits | undefined {
+    const part = (k: '5h' | '7d') => {
+      const util = Number(get(`anthropic-ratelimit-unified-${k}-utilization`));
+      const reset = Number(get(`anthropic-ratelimit-unified-${k}-reset`));
+      if (!Number.isFinite(util) || !Number.isFinite(reset) || !get(`anthropic-ratelimit-unified-${k}-utilization`)) return undefined;
+      return { pct: Math.round(util * 100), resetAt: reset * 1000, status: get(`anthropic-ratelimit-unified-${k}-status`) || undefined };
+    };
+    const fiveHour = part('5h');
+    const sevenDay = part('7d');
+    if (!fiveHour && !sevenDay) return undefined;
+    return { fiveHour, sevenDay, updatedAt: now };
+  }
+
+  /** Remember the latest limits for an account (cheap no-op when nothing changed). */
+  public static recordLimits(name: string, limits?: AccountLimits): void {
+    if (!limits) return;
+    const store = this.loadStore();
+    const acc = store.accounts.find((a) => a.name === name);
+    if (!acc) return;
+    acc.limits = limits;
+    this.saveStore(store);
+  }
+
   public static markRateLimitedAndRotate(
     currentName: string,
     retryAfterHeader?: string | null,
     now = Date.now(),
-    setGlobalDefault = true
+    setGlobalDefault = true,
+    resetAtMs?: number
   ): ClaudeAccount | null {
     const store = this.loadStore();
     const currentIdx = store.accounts.findIndex((a) => a.name === currentName);
@@ -151,6 +184,8 @@ export class AccountManager {
       }
     }
 
+    // Prefer the real reset time reported by Anthropic over the generic default.
+    if (!retryAfterHeader && resetAtMs && resetAtMs > now) cooldownMs = resetAtMs - now;
     store.accounts[currentIdx].cooldownUntil = now + cooldownMs;
 
     const total = store.accounts.length;

@@ -3,14 +3,57 @@ import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { Logger } from '../utils/logger.js';
 
+/** "13:00" today, otherwise "Sen 13:00" – readable instead of a bare seconds counter. */
+function fmtClock(ms: number): string {
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+  return d.toDateString() === new Date().toDateString() ? hm : `${['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][d.getDay()]} ${hm}`;
+}
+
 export class SlashCommandHandler {
   private sessionModels: Map<string, string>;
   private sessionAccounts: Map<string, string>;
   private lastFetchedModels = new Map<string, string[]>();
+  /** Sessions switched to "fallback only" at runtime via /proxy-force (in memory: a proxy restart resets it). */
+  private forcedSessions: Set<string>;
 
-  constructor(sessionModels: Map<string, string>, sessionAccounts: Map<string, string> = new Map()) {
+  constructor(sessionModels: Map<string, string>, sessionAccounts: Map<string, string> = new Map(), forcedSessions: Set<string> = new Set()) {
     this.sessionModels = sessionModels;
     this.sessionAccounts = sessionAccounts;
+    this.forcedSessions = forcedSessions;
+  }
+
+  /** /proxy-force [on|off|status] — route this session straight to the fallback provider (9Router), reversible. */
+  public executeProxyForce(arg: string, sessionId: string, config: ReturnType<typeof ConfigManager.loadConfig>): string {
+    const a = arg.trim().toLowerCase();
+    const globalForce = Boolean(config.fallback.forceFallback);
+    const state = () =>
+      globalForce
+        ? 'ON (global force fallback aktif di config — matikan di tab Akun & Model)'
+        : this.forcedSessions.has(sessionId) ? 'ON (sesi ini langsung ke 9Router)' : 'OFF (Claude dulu, 9Router hanya saat batas)';
+    if (['on', '1', 'true', 'ya'].includes(a)) {
+      this.forcedSessions.add(sessionId);
+      Logger.log(`🚨 [/proxy-force] Session ${sessionId} forced to fallback`);
+      return `Force fallback: ${state()}\nKembalikan dengan: /proxy-force off`;
+    }
+    if (['off', '0', 'false', 'tidak'].includes(a)) {
+      this.forcedSessions.delete(sessionId);
+      Logger.log(`↩️ [/proxy-force] Session ${sessionId} back to normal routing`);
+      return `Force fallback: ${state()}`;
+    }
+    if (a === '' || a === 'toggle') {
+      if (a === 'toggle' || a === '') {
+        if (this.forcedSessions.has(sessionId)) this.forcedSessions.delete(sessionId); else this.forcedSessions.add(sessionId);
+      }
+      return `Force fallback: ${state()}\n(on / off / status untuk menentukan langsung)`;
+    }
+    if (a === 'status') return `Force fallback: ${state()}`;
+    return 'Pakai: /proxy-force on | off | status (tanpa argumen = bergantian)';
+  }
+
+  public handleProxyForce(req: Request, res: Response, arg: string, sessionId: string, config: ReturnType<typeof ConfigManager.loadConfig>): void {
+    const text = this.executeProxyForce(arg, sessionId, config);
+    this.sendSyntheticAnthropicReply(res, req.body.model || 'claude-3-5-sonnet-20241022', text, Boolean(req.body.stream));
   }
 
   public extractCommandArg(lastUserMsg: any, commandName: string): string | null {
@@ -70,15 +113,63 @@ export class SlashCommandHandler {
     if (!trimmed) return false;
     if (/^<local-command-caveat>[\s\S]*<\/local-command-caveat>$/i.test(trimmed)) return true;
     if (/^<local-command-stdout>[\s\S]*<\/local-command-stdout>$/i.test(trimmed)) return true;
-    if (/^<command-(?:name|message)>[\s\S]*?\/?proxy-(?:model|account)[\s\S]*<\/command-(?:name|message|args)>$/i.test(trimmed)) return true;
+    if (/^<command-(?:name|message)>[\s\S]*?\/?proxy-(?:model|account|force)[\s\S]*<\/command-(?:name|message|args)>$/i.test(trimmed)) return true;
     return false;
+  }
+
+  /**
+   * Anthropic only accepts a `system`-role entry in `messages` right before an assistant turn or at the end.
+   * Claude Code inserts such entries mid-conversation (e.g. "Environment update"); when one is followed by a
+   * user turn the whole request is rejected with HTTP 400. Fold those into the next user turn as a
+   * <system-reminder> block. Entries that are already valid (before an assistant / last / directive-only
+   * with empty content) are left alone.
+   */
+  public normalizeSystemMessages(messages: any[]): { messages: any[]; folded: number } {
+    if (!Array.isArray(messages) || !messages.some((m) => m?.role === 'system')) return { messages, folded: 0 };
+    const textOf = (c: any): string =>
+      typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n') : '';
+    const out: any[] = [];
+    let pending: string[] = [];
+    let folded = 0;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m?.role === 'system') {
+        let j = i + 1;
+        while (j < messages.length && messages[j]?.role === 'system') j++;
+        const next = messages[j];
+        const text = textOf(m.content).trim();
+        if (next?.role === 'user' && text) {
+          pending.push(text);
+          folded++;
+          continue;
+        }
+        if (next?.role === 'user' && !text && Array.isArray(m.content) && m.content.length === 0) {
+          out.push(m); // directive-only form is accepted anywhere
+          continue;
+        }
+        out.push(m);
+        continue;
+      }
+      if (m?.role === 'user' && pending.length) {
+        const blocks = pending.splice(0).map((t) => ({ type: 'text', text: `<system-reminder>\n${t}\n</system-reminder>` }));
+        const rest = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? m.content : [];
+        // tool_result blocks must stay first in a user turn, so reminders go after them
+        const results = rest.filter((b: any) => b?.type === 'tool_result');
+        const others = rest.filter((b: any) => b?.type !== 'tool_result');
+        out.push({ ...m, content: [...results, ...blocks, ...others] });
+        continue;
+      }
+      out.push(m);
+    }
+    return { messages: out, folded };
   }
 
   public isSlashCommandMessage(msg: any): boolean {
     if (!msg || msg.role !== 'user') return false;
     return (
       this.extractCommandArg(msg, 'proxy-model') !== null ||
-      this.extractCommandArg(msg, 'proxy-account') !== null
+      this.extractCommandArg(msg, 'proxy-account') !== null ||
+      this.extractCommandArg(msg, 'proxy-force') !== null
     );
   }
 
@@ -206,7 +297,7 @@ export class SlashCommandHandler {
       const lines = store.accounts.map((acc, idx) => {
         const activeTag = acc.name === sessionActive ? ' *(active)*' : '';
         const cooldownTag = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
+          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
           : '';
         return `${idx + 1}. \`${acc.name}\`${activeTag}${cooldownTag}`;
       });
@@ -256,7 +347,7 @@ export class SlashCommandHandler {
     return {
       items: store.accounts.map((acc) => {
         const cooling = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown ${Math.ceil((acc.cooldownUntil - now) / 1000)}s]`
+          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
           : '';
         return { id: acc.name, label: `${acc.name}${cooling}`, active: acc.name === sessionActive };
       }),
