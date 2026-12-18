@@ -618,9 +618,9 @@ function buildChat(id, pane, getStatus, send) {
     <button class="jump" hidden>⬇ <span></span></button>
     <div class="ask" hidden></div>
     <div class="tray" hidden></div>
-    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan untuk Claude…" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan… ketik / untuk perintah" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
-    <div class="quick"><button data-q="Escape">Esc / Stop</button><button data-q="BTab">⇧Tab mode</button><button data-q="C-c">^C</button><button data-q="/clear">/clear</button><button data-q="/compact">/compact</button><button data-t="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model">🔀 /proxy-model</button><button data-t="/proxy-force">🚨 /proxy-force</button></div>`;
+    <div class="quick" hidden><button data-q="Escape" data-key="work">⏹ Esc / Stop</button><button data-q="C-c" data-key="work">^C</button><button data-q="BTab" data-key="slash">⇧Tab mode</button><button data-q="/clear" data-cmd="/clear">/clear</button><button data-q="/compact" data-cmd="/compact">/compact</button><button data-t="/proxy-account" data-cmd="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model" data-cmd="/proxy-model">🔀 /proxy-model</button><button data-t="/proxy-force" data-cmd="/proxy-force">🚨 /proxy-force</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
   let next = null, empty = true, stick = true, closed = false, timer, busy = false, unseen = 0;
   // Langkah tool berurutan (tiap langkah = pesan terpisah di transkrip) digabung jadi satu grup.
@@ -710,7 +710,7 @@ function buildChat(id, pane, getStatus, send) {
         else if (empty && next == null) feed.innerHTML = '<div class="msg">Belum ada percakapan. Ketik pesan pertama di bawah.</div>';
         next = d.next;
       }
-      const st = getStatus();
+      const st = getStatus(); syncQuick();
       let typing = $('.typing', feed);
       if (st === 'working' && !typing) { typing = document.createElement('div'); typing.className = 'typing'; typing.textContent = 'Claude sedang bekerja…'; feed.append(typing); toBottom(); }
       else if (st !== 'working' && typing) typing.remove();
@@ -774,19 +774,31 @@ function buildChat(id, pane, getStatus, send) {
   box.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
   box.addEventListener('drop', (e) => { dragN = 0; drop.hidden = true; if (e.dataTransfer?.files?.length) { e.preventDefault(); attach([...e.dataTransfer.files]); } });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
-  ta.addEventListener('input', grow);
+  // Baris tombol disembunyikan: muncul saat mengetik "/" (disaring sesuai ketikan) dan Esc/^C saat Claude bekerja.
+  const quick = $('.quick', box);
+  function syncQuick() {
+    const v = ta.value, slash = v.startsWith('/') && !/\s/.test(v), working = getStatus() === 'working';
+    let n = 0;
+    for (const b of quick.children) {
+      const show = b.dataset.cmd ? slash && b.dataset.cmd.startsWith(v.toLowerCase()) : b.dataset.key === 'work' ? working || (slash && v === '/') : slash && v === '/';
+      b.hidden = !show; if (show) n++;
+    }
+    quick.hidden = n === 0; box.classList.toggle('noquick', n === 0);
+  }
+  box._syncQuick = syncQuick; syncQuick();
+  ta.addEventListener('input', () => { grow(); syncQuick(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
   box.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
-    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); const sent = await submit(v); if (sent === false && !ta.value) { ta.value = v; grow(); } ta.focus(); return; }
+    if (t.dataset.send) { const v = ta.value; ta.value = ''; grow(); const sent = await submit(v); if (sent === false && !ta.value) { ta.value = v; grow(); } syncQuick(); ta.focus(); return; }
     if (t.dataset.choose) { const r = await api(`/sessions/${id}/choose`, 'POST', { label: t.dataset.choose }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) toast('Dialog sudah berubah, tidak ada yang dikirim', true); ask.hidden = true; setTimeout(poll, 600); return; }
     if (t.dataset.k) { const r = await api(`/sessions/${id}/keys`, 'POST', { keys: t.dataset.k.split(',') }); if (!r.ok) toast((await r.json().catch(() => ({}))).error || 'Gagal mengirim tombol', true); ask.hidden = true; setTimeout(poll, 500); return; }
-    if (t.dataset.t) { await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
+    if (t.dataset.t) { ta.value = ''; grow(); syncQuick(); await submit(t.dataset.t); toast('Pilih di tab Terminal'); return pane.dispatchEvent(new Event('gototerm')); }
     const q = t.dataset.q; if (!q) return;
-    if (q.startsWith('/')) return submit(q);
+    if (q.startsWith('/')) { ta.value = ''; grow(); syncQuick(); return submit(q); }
     await api(`/sessions/${id}/keys`, 'POST', { keys: [q] }); toast(q === 'Escape' ? 'Esc dikirim' : 'Terkirim');
   });
   return { el: box, poll, focus: () => ta.focus(), dispose() { closed = true; clearTimeout(timer); } };

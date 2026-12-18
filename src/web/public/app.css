@@ -475,3 +475,12 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
   html[data-panel=kanan] #tabs{direction:ltr}
   html[data-panel=kanan] .side-head{flex-direction:row-reverse}
 }
+
+/* baris tombol disembunyikan sampai dibutuhkan: kolom ketik jadi yang paling bawah */
+.quick[hidden]{display:none!important}
+.quick button[hidden]{display:none!important}
+.chat.noquick .composer{padding-bottom:calc(8px + var(--safe-b))}
+.quick{animation:qin .14s ease-out}
+@keyframes qin{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.quick{animation:none}}
+.chat.noquick .jump{bottom:76px}
