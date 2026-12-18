@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#0d1117" id="tcolor">
-<script>(function(){try{var g=function(k,d){var v=localStorage.getItem('nscc.'+k);return v===null?d:JSON.parse(v)},h=document.documentElement,t=g('theme','sistem');if(t==='sistem')t=matchMedia('(prefers-color-scheme: light)').matches?'terang':'gelap';h.dataset.theme=t;['text','sw','width','density'].forEach(function(k){var v=g(k,'');if(v)h.dataset[k]=v});if(g('rail',false))h.dataset.side='rail'}catch(e){}})()</script>
+<script>(function(){try{var g=function(k,d){var v=localStorage.getItem('nscc.'+k);return v===null?d:JSON.parse(v)},h=document.documentElement,t=g('theme','sistem');if(t==='sistem')t=matchMedia('(prefers-color-scheme: light)').matches?'terang':'gelap';h.dataset.theme=t;['text','sw','width','density','panel'].forEach(function(k){var v=g(k,'');if(v)h.dataset[k]=v});if(g('rail',false))h.dataset.side='rail'}catch(e){}})()</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>nscc</title>
@@ -49,6 +49,7 @@
     </div>
   </aside>
   <div id="scrim"></div>
+  <div id="grip" aria-hidden="true"></div>
 
   <main id="main">
     <header id="top">

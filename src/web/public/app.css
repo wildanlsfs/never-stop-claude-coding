@@ -457,3 +457,21 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
   .tab{max-width:190px;padding-left:12px}
   .tab .x{min-width:40px;min-height:40px}
 }
+
+/* ===== panel sesi di HP: sisi kiri/kanan + geser ===== */
+#grip{display:none}
+@media(max-width:760px){
+  #side{will-change:transform;overscroll-behavior:contain;touch-action:pan-y}
+  #scrim{display:block;opacity:0;pointer-events:none;transition:opacity .2s}
+  #scrim.on{opacity:1;pointer-events:auto}
+  html[data-panel=kanan] #side{left:auto;right:0;transform:translateX(102%);border-right:0;border-left:1px solid var(--line);box-shadow:-4px 0 24px var(--shadow)}
+  html[data-panel=kanan] #side.open{transform:none}
+  /* penanda tepi: garis tipis agar pengguna tahu panel ada di sana */
+  #grip{display:block;position:fixed;top:50%;width:4px;height:56px;margin-top:-28px;border-radius:4px;background:var(--dim);opacity:.35;z-index:38;pointer-events:none;left:2px}
+  html[data-panel=kanan] #grip{left:auto;right:2px}
+  html[data-swipe=off] #grip,#side.open~#grip{display:none}
+  /* tombol ☰ pindah ke sisi panel supaya terjangkau jempol */
+  html[data-panel=kanan] #top{flex-direction:row-reverse}
+  html[data-panel=kanan] #tabs{direction:ltr}
+  html[data-panel=kanan] .side-head{flex-direction:row-reverse}
+}

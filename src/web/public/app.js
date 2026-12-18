@@ -99,6 +99,57 @@ const openSide = () => { $('#side').classList.add('open'); $('#scrim').classList
 function closeSide() { $('#side').classList.remove('open'); $('#scrim').classList.remove('on'); }
 $('#menu').onclick = openSide; $('#closeSide').onclick = closeSide; $('#scrim').onclick = closeSide;
 
+// ---------- geser untuk membuka/menutup panel (HP) ----------
+// Panel mengikuti jari; lepas: buka bila sudah lewat ±40% atau geseran cepat. Mulai dari tepi layar (44px) atau dari bilah Chat/Terminal.
+(function swipePanel() {
+  const side = $('#side'), scrim = $('#scrim'), EDGE = 44;
+  const mobile = () => matchMedia('(max-width:760px)').matches;
+  const isRight = () => document.documentElement.dataset.panel === 'kanan';
+  let g = null;
+  const W = () => side.getBoundingClientRect().width || 320;
+  const pos = (d) => { // d>0 = ke arah membuka; mengembalikan geser dalam px untuk sisi kiri (negatif = tersembunyi)
+    const w = W(); return g.open ? Math.max(-w, Math.min(0, d)) : Math.max(-w, Math.min(0, -w + d));
+  };
+  const reset = () => { side.style.transition = ''; side.style.transform = ''; scrim.style.opacity = ''; };
+  document.addEventListener('touchstart', (e) => {
+    g = null;
+    if (!mobile() || store.get('swipe', 'on') === 'off' || e.touches.length !== 1 || !$('#modal').hidden) return;
+    const t = e.touches[0], open = side.classList.contains('open');
+    const fromEdge = isRight() ? innerWidth - t.clientX <= EDGE : t.clientX <= EDGE;
+    const onBar = !!e.target.closest?.('.seg');
+    if (!open && !fromEdge && !onBar) return;
+    g = { x: t.clientX, y: t.clientY, t: performance.now(), open, lock: null, d: 0 };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!g) return;
+    const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y, d = isRight() ? -dx : dx;
+    if (!g.lock) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.4 || (!g.open && d < 0) || (g.open && d > 0 && Math.abs(d) < 8)) { g = null; return; }
+      g.lock = 'x'; side.style.transition = 'none'; scrim.classList.add('on'); closeKbd();
+    }
+    if (e.cancelable) e.preventDefault();
+    g.d = d; g.t2 = performance.now(); g.v = d / Math.max(1, g.t2 - g.t);
+    const eq = pos(d), w = W();
+    side.style.transform = `translateX(${isRight() ? -eq : eq}px)`;
+    scrim.style.opacity = String(Math.max(0, Math.min(1, (w + eq) / w)));
+  }, { passive: false });
+  const finish = (cancelled) => {
+    if (!g) return;
+    const was = g; g = null;
+    if (was.lock !== 'x') return;
+    const w = W(), eq = (was.open ? Math.max(-w, Math.min(0, was.d)) : Math.max(-w, Math.min(0, -w + was.d))), p = (w + eq) / w;
+    const fling = Math.abs(was.v) > 0.6 && Math.abs(was.d) > 90; // lemparan cepat DAN cukup jauh; geseran pendek tidak dihitung
+    const open = cancelled ? was.open : fling ? was.v > 0 : p > 0.4;
+    reset(); open ? openSide() : closeSide();
+  };
+  document.addEventListener('touchend', () => finish(false));
+  document.addEventListener('touchcancel', () => finish(true));
+  const closeKbd = () => { const a = document.activeElement; if (a && /INPUT|TEXTAREA/.test(a.tagName)) a.blur(); };
+  // petunjuk sekali saja
+  setTimeout(() => { if (mobile() && store.get('swipe', 'on') !== 'off' && !store.get('swipeHint', false)) { store.set('swipeHint', true); toast(`Tip: geser dari tepi ${isRight() ? 'kanan' : 'kiri'} layar untuk membuka panel sesi`); } }, 4000);
+})();
+
 const labelFor = (s) => {
   const same = state.live.filter((x) => x.cwd === s.cwd).length > 1;
   return base(s.cwd) + (same ? ' · ' + s.id.slice(0, 3) : '');
@@ -1069,8 +1120,9 @@ function termTheme() {
 function applyPrefs() {
   const h = document.documentElement;
   h.dataset.theme = resolvedTheme();
-  for (const k of ['text', 'sw', 'width', 'density']) { const v = store.get(k, ''); if (v) h.dataset[k] = v; else h.removeAttribute('data-' + k); }
+  for (const k of ['text', 'sw', 'width', 'density', 'panel']) { const v = store.get(k, ''); if (v) h.dataset[k] = v; else h.removeAttribute('data-' + k); }
   if (store.get('rail', false)) h.dataset.side = 'rail'; else h.removeAttribute('data-side');
+  if (store.get('swipe', 'on') === 'off') h.dataset.swipe = 'off'; else h.removeAttribute('data-swipe');
   const bg = getComputedStyle(h).getPropertyValue('--panel').trim(); if (bg) $('#tcolor')?.setAttribute('content', bg);
   try { window.monaco?.editor.setTheme(isLightTheme() ? 'vs' : 'vs-dark'); } catch {}
   window.dispatchEvent(new Event('themechange'));
@@ -1091,7 +1143,11 @@ function lookTab() {
         <h2>Lebar kolom percakapan</h2>
         ${seg('width', '', [['', 'Otomatis', 'Menyesuaikan lebar layar'], ['sempit', 'Sempit'], ['nyaman', 'Nyaman'], ['lebar', 'Lebar'], ['penuh', 'Penuh']])}
         <div class="empty">Otomatis: kolom ±74% lebar area chat (min 680, maks 1180 px) — layar lebar tetap terisi tanpa baris yang terlalu panjang.</div>
-        <h2>Sidebar</h2>
+        <h2>Panel sesi di HP</h2>
+        ${seg('panel', 'kiri', [['kiri', '◀ Kiri'], ['kanan', 'Kanan ▶']])}
+        ${seg('swipe', 'on', [['on', 'Geser untuk membuka'], ['off', 'Hanya tombol ☰']])}
+        <div class="empty">Kanan lebih dekat ke jempol kanan. Geser dari tepi layar atau dari bilah Chat/Terminal. Di Android, bila geseran tepi memicu tombol kembali sistem, geser dari bilah Chat/Terminal atau ubah sensitivitas gestur kembali di pengaturan HP.</div>
+        <h2>Sidebar (laptop)</h2>
         ${seg('sw', '', [['ramping', 'Ramping'], ['', 'Normal'], ['lebar', 'Lebar']])}
         <div class="empty">Di laptop, tombol <b>«</b> di sidebar mengecilkannya jadi rel ikon.</div>
         <h2>Kepadatan <small class="dimtag">(hanya untuk mouse/laptop)</small></h2>
@@ -1101,7 +1157,7 @@ function lookTab() {
     };
     box.addEventListener('click', (e) => {
       const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
-      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
+      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
       if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();
     });
     draw();
