@@ -65,6 +65,7 @@ function openTab(key, title, build, opts = {}) {
   const tab = document.createElement('div'); tab.className = 'tab'; tab.setAttribute('role', 'tab');
   tab.innerHTML = `<span class="lbl"></span>` + (opts.pinned ? '' : '<button class="x" aria-label="Tutup">✕</button>');
   tab.querySelector('.lbl').textContent = title;
+  if (opts.pinned) { tab.classList.add('pinned'); tab.title = title; tab.setAttribute('aria-label', title.replace(/^\S+\s/, '')); }
   tab.onclick = (e) => { if (e.target.closest('.x')) closeTab(key); else showTab(key); };
   $('#tabs').append(tab);
   const entry = { pane, tab, dirty: false, dispose() {}, setTitle: (t) => (tab.querySelector('.lbl').textContent = t) };
