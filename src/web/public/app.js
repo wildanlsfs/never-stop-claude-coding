@@ -5,7 +5,7 @@ const coarse = matchMedia('(pointer:coarse)').matches;
 const base = (p) => p.split('/').filter(Boolean).pop() || p;
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('nscc.' + k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem('nscc.' + k, JSON.stringify(v)) };
 
-const state = { ws: [], live: [], hist: [], stats: { live: {}, hist: {}, account: null } };
+const state = { ws: [], live: [], sleep: [], hist: [], stats: { live: {}, hist: {}, account: null } };
 
 // ---------- util ----------
 function toast(msg, err = false, action) {
@@ -161,15 +161,19 @@ function renderLive() {
   const cur = current?.startsWith('t:') ? current.slice(2) : null;
   if (all.length < 7) sideFilter = '';
   const q = sideFilter.trim().toLowerCase();
-  const list = q ? all.filter((s) => (labelFor(s) + ' ' + s.cwd).toLowerCase().includes(q)) : all;
+  const byPin = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+  const list = (q ? all.filter((s) => (labelFor(s) + ' ' + s.cwd).toLowerCase().includes(q)) : [...all]).sort(byPin);
+  const zz = state.sleep.filter((r) => !q || (base(r.cwd) + ' ' + r.cwd).toLowerCase().includes(q)).sort(byPin);
   const waiting = all.filter((s) => s.status === 'waiting').length;
   $('#liveCount').textContent = all.length;
   const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = '⚠ ' + waiting; wc.title = waiting + ' sesi menunggu jawaban Anda';
   $('#sideFilter').hidden = all.length < 7;
-  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
-  if (box.dataset.h !== html) {
+  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${s.pinned ? '★ ' : ''}${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill pin${s.pinned ? ' on' : ''}" data-pin="${s.id}" data-on="${s.pinned ? 0 : 1}" title="${s.pinned ? 'Lepas pin' : 'Pin ke atas'}" aria-label="${s.pinned ? 'Lepas pin' : 'Pin'} ${esc(nm)}">${s.pinned ? '★' : '☆'}</button><button class="xkill" data-sleep="${s.id}" title="Tidurkan (hemat RAM, bisa dibangunkan)" aria-label="Tidurkan ${esc(nm)}">💤</button><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
+  const zhtml = zz.map((r) => { const nm = base(r.cwd); return `<div class="row zz" data-wake="${esc(r.key)}" role="button" tabindex="0" title="Ketuk untuk membangunkan: ${esc(r.cwd)}"><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot zz"></i></span><div class="grow"><div class="t">${r.pinned ? '★ ' : ''}${esc(nm)}</div><small>💤 tidur · ketuk untuk bangun</small></div><button class="xkill" data-forget="${esc(r.key)}" title="Hapus dari daftar" aria-label="Hapus ${esc(nm)} dari daftar">✕</button></div>`; }).join('');
+  const full = html + (zhtml ? `<div class="zzh">💤 Tidur · ${zz.length}</div>` + zhtml : '');
+  if (box.dataset.h !== full) {
     const f = box.contains(document.activeElement) ? document.activeElement.dataset?.open : null;
-    box.innerHTML = html; box.dataset.h = html;
+    box.innerHTML = full; box.dataset.h = full;
     if (f) box.querySelector(`[data-open="${f}"]`)?.focus();
   }
   for (const s of all) { const e = tabs.get('t:' + s.id); if (e) { e.setTitle(labelFor(s)); e.tab.classList.toggle('waiting', s.status === 'waiting'); } }
@@ -178,8 +182,8 @@ function renderLive() {
 $('#sf').addEventListener('input', (e) => { sideFilter = e.target.value; renderLive(); });
 $('#manageBtn').onclick = () => { const on = $('#side').classList.toggle('manage'); $('#manageBtn').textContent = on ? 'Selesai' : 'Kelola'; };
 $('#secLive').addEventListener('keydown', (e) => {
-  const r = e.target.closest?.('.row[data-open]'); if (!r || e.target !== r) return;
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTerm(r.dataset.open); }
+  const r = e.target.closest?.('.row[data-open],.row[data-wake]'); if (!r || e.target !== r) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.dataset.wake ? wakeSession(r.dataset.wake) : openTerm(r.dataset.open); }
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); (e.key === 'ArrowDown' ? r.nextElementSibling : r.previousElementSibling)?.focus(); }
 });
 async function fillTree(dir, box, onFile) {
@@ -208,6 +212,7 @@ $('#side').addEventListener('click', async (e) => {
   if (t.closest('[data-act=settings]')) return settingsTab();
   if (t.closest('[data-act=look]')) return lookTab();
   if (t.closest('[data-act=newsess]')) return chooseFolder();
+  if (sessAct(t)) return;
   const k = t.closest('[data-kill]'); if (k) return killSession(k.dataset.kill);
   const row = t.closest('[data-open]'); if (row) openTerm(row.dataset.open);
 });
@@ -263,6 +268,38 @@ async function newSession(cwd, resume) {
 async function killSession(id) {
   if (!(await ask('Matikan sesi?', 'Proses nscc/claude di sesi ini akan dihentikan.', 'Matikan'))) return;
   await api('/sessions/' + id, 'DELETE'); closeTab('t:' + id); await refreshLive(); renderHome();
+}
+async function pinSession(id, pinned) {
+  const r = await api(`/sessions/${id}/pin`, 'POST', { pinned }); const j = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(j.error || 'Gagal mengubah pin', true);
+  toast(pinned ? 'Di-pin: selalu di atas daftar' : 'Pin dilepas'); await refreshLive(); renderHome();
+}
+async function sleepSession(id) {
+  const s = state.live.find((x) => x.id === id);
+  const warn = s?.status === 'working' ? 'Claude sedang bekerja, pekerjaannya akan terputus. ' : '';
+  if (!(await ask('Tidurkan sesi?', warn + 'Proses dihentikan agar RAM lega. Percakapan tetap tersimpan dan bisa dibangunkan lagi kapan saja. Proses latar (mis. dev server) ikut berhenti.', 'Tidurkan'))) return;
+  const r = await api(`/sessions/${id}/sleep`, 'POST'); const j = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(j.error || 'Gagal menidurkan', true);
+  closeTab('t:' + id); toast('Sesi ditidurkan 💤'); await refreshLive(); renderHome();
+}
+async function wakeSession(key) {
+  toast('Membangunkan sesi…');
+  const r = await api(`/sleeping/${encodeURIComponent(key)}/wake`, 'POST'); const j = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(j.error || 'Gagal membangunkan', true);
+  await refreshLive(); renderHome(); openTerm(j.id);
+}
+async function forgetSleeping(key) {
+  if (!(await ask('Hapus dari daftar?', 'Catatan sesi tidur ini dihapus dari daftar. Percakapannya tetap ada di Riwayat sesi.', 'Hapus'))) return;
+  await api(`/sleeping/${encodeURIComponent(key)}`, 'DELETE'); await refreshLive(); renderHome();
+}
+/** Tombol pin / tidur / bangun: dipakai sidebar dan Beranda. */
+function sessAct(t) {
+  let b;
+  if ((b = t.closest('[data-pin]'))) { pinSession(b.dataset.pin, b.dataset.on === '1'); return true; }
+  if ((b = t.closest('[data-sleep]'))) { sleepSession(b.dataset.sleep); return true; }
+  if ((b = t.closest('[data-wake]'))) { wakeSession(b.dataset.wake); return true; }
+  if ((b = t.closest('[data-forget]'))) { forgetSleeping(b.dataset.forget); return true; }
+  return false;
 }
 function openTerm(id) {
   const s = state.live.find((x) => x.id === id);
@@ -367,7 +404,7 @@ async function refreshDialogs() {
 }
 async function refreshLive() {
   const prev = new Map(state.live.map((s) => [s.id, s.status]));
-  state.live = await json('/sessions');
+  [state.live, state.sleep] = await Promise.all([json('/sessions'), json('/sleeping')]);
   renderLive();
   let waiting = 0;
   for (const s of state.live) {
@@ -450,15 +487,17 @@ function renderHome() {
   if (document.activeElement?.id === 'hq') return; // jangan ganggu saat sedang mengetik
   const box = pane.firstElementChild; const top = box.scrollTop;
   const ORD = { waiting: 0, working: 1, idle: 2 };
-  const sorted = [...state.live].sort((x, y) => (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
+  const sorted = [...state.live].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
   const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="grow">${esc(labelFor(s))}</span><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? dialogHtml(d) : '<small>Membaca layar…</small>'}</div>`; }).join('');
-  const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${s.pinned ? '★ ' : ''}${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button data-pin="${s.id}" data-on="${s.pinned ? 0 : 1}">${s.pinned ? '★ Lepas pin' : '☆ Pin'}</button><button data-sleep="${s.id}" title="Hemat RAM, bisa dibangunkan">💤 Tidur</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
+  const zzs = [...state.sleep].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)).map((r) => `<div class="card zz"><div class="h"><span>💤</span><div class="grow">${r.pinned ? '★ ' : ''}${esc(base(r.cwd))}</div><span class="badge">tidur</span></div><small>${esc(r.cwd)}</small><div class="acts"><button class="primary" data-wake="${esc(r.key)}">▶ Bangunkan</button><button class="danger" data-forget="${esc(r.key)}">Hapus</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   const html = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
     <div id="attnBox"></div>
     ${accountCard(state.stats.account)}
     <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
+    ${zzs ? `<h2>💤 Sesi tidur <span class="cnt">${state.sleep.length}</span></h2><div class="grid">${zzs}</div>` : ''}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>
     <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
@@ -499,6 +538,7 @@ function buildHome(pane) {
       if (await ask('Hapus folder dari daftar?', `${w.path}\n(Folder tidak dihapus, hanya dari daftar. Sesi yang berjalan tidak terpengaruh.)`, 'Hapus')) { state.ws = await json('/workspaces', 'DELETE', { path: w.path }); renderHome(); }
       return;
     }
+    if (sessAct(t)) return;
     if (t.dataset.addws) return pickFolder();
     if (t.dataset.hide) { await api('/history/' + t.dataset.hide, 'DELETE'); state.hist = state.hist.filter((h) => h.id !== t.dataset.hide); return renderHome(); }
     const r = t.closest('[data-resume]'); if (r) return newSession(r.dataset.cwd, r.dataset.resume);
@@ -785,45 +825,77 @@ function buildChat(id, pane, getStatus, send) {
   loop();
   // ---- lampiran ----
   const tray = $('.tray', box), fileIn = $('input[type=file]', box), drop = $('.drop', box);
-  const atts = []; // { name, rel, url, image, state: 'up'|'ok'|'err' }
+  const atts = []; // { name, label, rel, abs, url, image, state: 'up'|'ok'|'err' }
+  const cnt = {}; // penomoran per jenis: gambar 1, file md 1, ...
   const sizeTxt = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  const tok = (a) => `[${a.label}]`;
   function drawTray() {
     tray.hidden = !atts.length;
-    tray.innerHTML = atts.map((a, i) => `<div class="att ${a.state}">${a.image ? `<img src="${a.url}" alt="">` : '<span class="ic">📄</span>'}<div class="nm">${esc(a.name)}<small>${a.state === 'up' ? 'mengunggah…' : a.state === 'err' ? esc(a.msg || 'gagal') : sizeTxt(a.size)}</small></div><button data-rmatt="${i}" aria-label="Hapus">✕</button></div>`).join('');
+    tray.innerHTML = atts.map((a, i) => `<div class="att ${a.state}">${a.image ? `<img src="${a.url}" alt="">` : '<span class="ic">📄</span>'}<div class="nm">${esc(a.label)} · ${esc(a.name)}<small>${a.state === 'up' ? 'mengunggah…' : a.state === 'err' ? esc(a.msg || 'gagal') + ' · ketuk ↻ untuk coba lagi' : sizeTxt(a.size)}</small></div>${a.state === 'err' ? `<button data-retryatt="${i}" aria-label="Coba lagi">↻</button>` : ''}<button data-rmatt="${i}" aria-label="Hapus">✕</button></div>`).join('');
+  }
+  function labelFor(f, name) {
+    const kind = f.type.startsWith('image/') ? 'gambar' : 'file ' + ((/\.([A-Za-z0-9]{1,5})$/.exec(name) || [])[1] || '').toLowerCase();
+    const k = kind.trim();
+    cnt[k] = (cnt[k] || 0) + 1;
+    return `${k} ${cnt[k]}`;
+  }
+  async function upload(a) {
+    a.state = 'up'; drawTray();
+    for (let t = 0; t < 3; t++) {
+      try {
+        const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(a.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: a.file });
+        if (r.status === 401) { showLogin(); throw new Error('Sesi login habis, masuk lagi'); }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { if (r.status < 500) { a.state = 'err'; a.msg = j.error || 'ditolak (' + r.status + ')'; return drawTray(); } throw new Error(j.error || 'server ' + r.status); }
+        a.rel = j.rel; a.abs = j.abs || j.rel; a.state = 'ok'; return drawTray();
+      } catch (err) { a.msg = err.message === 'Failed to fetch' ? 'jaringan putus' : err.message; if (t < 2) await new Promise((r) => setTimeout(r, 900 * (t + 1))); }
+    }
+    a.state = 'err'; drawTray();
   }
   async function attach(files) {
+    const jobs = [];
     for (const f of files) {
       if (f.size > 25 * 1024 * 1024) { toast(`${f.name || 'berkas'} lebih dari 25 MB`, true); continue; }
       const name = f.name && f.name !== 'image.png' ? f.name : `${f.type.startsWith('image/') ? 'gambar' : 'berkas'}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg').split('+')[0]}`;
-      const a = { name, size: f.size, image: f.type.startsWith('image/'), url: f.type.startsWith('image/') ? URL.createObjectURL(f) : '', state: 'up' };
-      atts.push(a); drawTray();
-      try {
-        const r = await fetch(`/api/sessions/${id}/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || 'gagal');
-        a.rel = j.rel; a.abs = j.abs || j.rel; a.state = 'ok';
-      } catch (err) { a.state = 'err'; a.msg = err.message; }
-      drawTray();
+      const a = { name, file: f, label: labelFor(f, name), size: f.size, image: f.type.startsWith('image/'), url: f.type.startsWith('image/') ? URL.createObjectURL(f) : '', state: 'up' };
+      atts.push(a);
+      // rujukan langsung masuk ke kolom ketik, di posisi kursor: "[gambar 1]"
+      const pos = ta.selectionStart ?? ta.value.length, before = ta.value.slice(0, pos), sp = before && !/\s$/.test(before) ? ' ' : '';
+      ta.setRangeText(sp + tok(a) + ' ', pos, ta.selectionEnd ?? pos, 'end');
+      jobs.push(upload(a));
     }
+    grow(); syncQuick(); drawTray();
+    await Promise.all(jobs);
   }
   async function submit(text) {
     text = text.trim();
-    if (atts.some((a) => a.state === 'up')) return toast('Tunggu unggahan selesai…');
+    if (atts.some((a) => a.state === 'up')) { toast('Tunggu unggahan selesai, pesan Anda tidak hilang.'); return false; }
+    const bad = atts.filter((a) => a.state === 'err');
+    if (bad.length) { toast(`${bad.map((a) => a.label).join(', ')} gagal diunggah. Ketuk ↻ untuk coba lagi atau ✕ untuk membuang. Pesan Anda tidak hilang.`, true); return false; }
     const ok = atts.filter((a) => a.state === 'ok');
     if (!text && !ok.length) return;
     // Path absolut: Claude bisa saja sudah pindah folder dari cwd awal sesi, jadi path relatif tidak ketemu.
-    const refs = ok.map((a) => (/\s/.test(a.abs) ? `@"${a.abs}"` : '@' + a.abs)).join(' ');
-    const full = ok.length ? (text ? text + '\n\n' : 'Lihat lampiran ini: ') + refs : text;
+    const ref = (a) => (/\s/.test(a.abs) ? `@"${a.abs}"` : '@' + a.abs);
+    let full = text, extra = [];
+    for (const a of ok) {
+      if (full.includes(tok(a))) full = full.split(tok(a)).join(`${a.label} (${ref(a)})`);
+      else extra.push(`${a.label}: ${ref(a)}`);
+    }
+    if (extra.length) full = (full ? full + '\n\n' : 'Lihat lampiran ini:\n') + extra.join('\n');
     let r, why = '';
     try { r = await api(`/sessions/${id}/input`, 'POST', { text: full }); } catch (e) { why = e.message === 'unauthorized' ? 'Sesi login habis, masuk lagi' : 'Server tidak terjangkau (jaringan putus atau nscc sedang restart)'; }
     if (r && !r.ok) { const j = await r.json().catch(() => ({})); why = j.error || (r.status === 502 || r.status === 503 || r.status === 504 ? 'Server sedang restart, coba lagi sebentar lagi' : 'Server menolak (kode ' + r.status + ')'); }
     if (why) { checkVersion(); toast('Gagal mengirim: ' + why + '. Pesan Anda tidak hilang.', true); return false; }
-    atts.length = 0; drawTray();
+    atts.length = 0; for (const k in cnt) delete cnt[k]; drawTray();
     stick = true; unseen = 0; syncJump(); setTimeout(poll, 400);
     return true;
   }
   fileIn.addEventListener('change', () => { const fs = [...fileIn.files]; if (!fs.length) return; toast(fs.length === 1 ? `Mengunggah ${fs[0].name || 'berkas'}…` : `Mengunggah ${fs.length} berkas…`); attach(fs); fileIn.value = ''; });
-  tray.addEventListener('click', (e) => { const i = e.target.dataset.rmatt; if (i !== undefined) { atts.splice(+i, 1); drawTray(); } });
+  tray.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.retryatt !== undefined) return upload(atts[+b.dataset.retryatt]);
+    if (b.dataset.rmatt !== undefined) { const [a] = atts.splice(+b.dataset.rmatt, 1); if (a) { ta.value = ta.value.split(tok(a) + ' ').join('').split(tok(a)).join(''); grow(); syncQuick(); } drawTray(); }
+  });
   ta.addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); attach(fs); } });
   let dragN = 0;
   box.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { dragN++; drop.hidden = false; } });
@@ -1247,17 +1319,19 @@ function settingsTab() {
       return `<div class="srow"><span>${label} <b>${pct}%</b>${live ? '' : ' (sudah reset)'}</span><span class="${lvl}">sisa ${100 - pct}%</span></div><div class="sbar"><i class="${lvl}" style="width:${pct}%"></i></div>${live ? `<div class="srow dim"><span>reset ${clockAt(w.resetAt)}</span><span data-cd="${w.resetAt}" data-done="sudah reset">${countdown(w.resetAt)}</span></div>` : ''}`;
     };
     const accRow = (a) => {
-      const cool = a.cooldownUntil > Date.now(), L = a.limits;
-      return `<div class="row2 acc"><span class="dot ${cool ? 'working' : 'idle'}"></span><div class="grow"><div>${esc(a.name)} ${a.active ? '<span class="badge idle">default</span>' : ''}</div>
-        <small>${cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai'}</small>
+      const cool = a.cooldownUntil > Date.now(), L = a.limits, off = a.disabled;
+      const state = off ? '⛔ nonaktif — tidak akan dipakai sama sekali' : cool ? `⏸ kena batas — aktif lagi ${clockAt(a.cooldownUntil)} (<span data-cd="${a.cooldownUntil}" data-done="siap dipakai">${countdown(a.cooldownUntil)}</span>)` : 'siap dipakai';
+      return `<div class="row2 acc${off ? ' off' : ''}"><span class="dot ${off ? '' : cool ? 'working' : 'idle'}" ${off ? 'style="background:var(--dim)"' : ''}></span><div class="grow"><div>${esc(a.name)} ${off ? '<span class="badge">nonaktif</span>' : a.active ? '<span class="badge idle">default</span>' : ''}</div>
+        <small>${state}</small>
         ${L ? winRow('5 jam', L.fiveHour) + winRow('Mingguan', L.sevenDay) + `<small>data ${Math.max(1, Math.round((Date.now() - L.updatedAt) / 60000))} mnt lalu</small>` : '<small>Limit belum terbaca — muncul setelah akun ini dipakai sekali.</small>'}</div>
-        ${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div>`;
+        <div class="acts2">${off ? `<button class="primary" data-enable="${esc(a.name)}">Aktifkan</button>` : `${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button data-disable="${esc(a.name)}">Nonaktifkan</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div></div>`;
     };
     function draw() {
       const f = data.fallback, kept = q;
       box.innerHTML = `
         <h2>Akun Claude</h2>
-        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
+        ${data.allDisabled ? '<div class="warnbox">⛔ <b>Semua akun dinonaktifkan.</b> Claude tidak dipakai sama sekali; semua permintaan langsung ke provider fallback. Aktifkan satu akun untuk kembali ke Claude.</div>' : ''}
+        <div class="empty">Akun dipakai bergantian otomatis saat kena batas. Akun <b>nonaktif</b> tidak pernah dipilih, termasuk saat pergantian otomatis. “Default” dipakai sesi baru. Pindah akun untuk satu sesi saja: tombol <b>/proxy-account</b> di chat.</div>
         <div class="list2">${data.accounts.map(accRow).join('') || '<div class="empty">Belum ada akun. Pakai login bawaan Claude CLI.</div>'}</div>
         <details class="addacc"><summary>＋ Tambah akun</summary>
           <div class="empty">Di terminal Mac, jalankan <code>claude setup-token</code>, login, lalu tempel token yang muncul di sini. Token disimpan di Mac Anda (izin 0600) dan tidak pernah dikirim balik ke browser.</div>
@@ -1295,6 +1369,17 @@ function settingsTab() {
     });
     box.addEventListener('click', async (e) => {
       const d = e.target.dataset; const put = async (body) => { const r = await api('/settings/fallback', 'PUT', body); const j = await r.json(); if (!r.ok) return toast(j.error || 'Gagal', true); data = j; draw(); toast('Disimpan ✓'); };
+      if (d.disable || d.enable) {
+        const name = d.disable || d.enable, on = Boolean(d.enable);
+        if (!on) {
+          const others = data.accounts.filter((x) => !x.disabled && x.name !== name).length;
+          const msg = others ? `“${name}” tidak akan dipakai sampai diaktifkan lagi. Sesi yang sedang memakainya pindah ke akun lain pada pesan berikutnya.` : `Ini akun Claude terakhir yang aktif. Setelah dinonaktifkan, SEMUA permintaan langsung ke provider fallback (${data.fallback.provider}) dan Claude tidak dipakai sama sekali.`;
+          if (!(await ask('Nonaktifkan akun?', msg, 'Nonaktifkan'))) return;
+        }
+        const r = await api(`/settings/accounts/${encodeURIComponent(name)}/enabled`, 'POST', { enabled: on });
+        const j = await r.json().catch(() => ({})); if (!r.ok) return toast(j.error || 'Gagal', true);
+        data = j; draw(); return toast(on ? `“${name}” diaktifkan` : `“${name}” dinonaktifkan`);
+      }
       if (d.def) { const r = await api('/settings/accounts/default', 'POST', { name: d.def }); if (r.ok) { data = await r.json(); draw(); toast(`Default: ${d.def}`); } }
       else if (d.delacc) { if (await ask('Hapus akun?', `“${d.delacc}” dihapus dari daftar nscc. Login Claude CLI Anda tidak terpengaruh.`, 'Hapus')) { const r = await api('/settings/accounts/' + encodeURIComponent(d.delacc), 'DELETE'); data = await r.json(); draw(); } }
       else if (d.addacc) {
@@ -1342,7 +1427,7 @@ let started = false, pollers = [];
 async function start() {
   if (!started) { started = true; applyPrefs(); buildKeys(); renderNotifyBtn(); notifyOn(); openTab('home', '🏠 Beranda', buildHome, { pinned: true }); }
   try {
-    [state.ws, state.live, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/history')]);
+    [state.ws, state.live, state.sleep, state.hist] = await Promise.all([json('/workspaces'), json('/sessions'), json('/sleeping'), json('/history')]);
   } catch { return; }
   renderLive(); renderHome();
   pollers.forEach(clearInterval);

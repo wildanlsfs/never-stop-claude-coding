@@ -191,7 +191,9 @@ export class ProxyServer {
       }
 
       // Check if Direct Fallback Mode is forced (per-session via -f or globally in config)
-      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback || this.forcedSessions.has(sessionId));
+      // Every Claude account switched off by the user: do not touch Anthropic at all (not even with the CLI's own login).
+      const poolOff = AccountManager.allDisabled();
+      const isForceFallback = Boolean(req.nsccForceFallback || config.fallback.forceFallback || this.forcedSessions.has(sessionId) || poolOff);
 
       if (!isForceFallback) {
         // 1. Try Primary Upstream (Anthropic Direct API, with auto account rotation on rate limit / auth expiry)
@@ -311,7 +313,9 @@ export class ProxyServer {
         res.status(429).json({
           error: {
             type: 'rate_limit_error',
-            message: 'Fallback target active but no API key configured. Please run: nscc config -k <key>',
+            message: poolOff
+              ? 'Semua akun Claude dinonaktifkan dan fallback belum diatur. Aktifkan satu akun: nscc account enable <nama> (atau di nscc web → Akun & Model).'
+              : 'Fallback target active but no API key configured. Please run: nscc config -k <key>',
           },
         });
         return;
@@ -321,7 +325,7 @@ export class ProxyServer {
       const normalizedBaseUrl = normalizeOpenAIBaseUrl(config.fallback.baseUrl);
       const hasSessionOverride = this.sessionModels.has(sessionId) || Boolean(initialSessionModel);
       if (isForceFallback) {
-        Logger.log(`🔀 [Force Fallback] Routing directly to ${providerName} (${normalizedBaseUrl}) with model: ${activeFallbackModel}${hasSessionOverride ? ' (session override)' : ''}`);
+        Logger.log(`🔀 [Force Fallback${poolOff ? ': semua akun Claude nonaktif' : ''}] Routing directly to ${providerName} (${normalizedBaseUrl}) with model: ${activeFallbackModel}${hasSessionOverride ? ' (session override)' : ''}`);
       } else {
         Logger.log(`🔀 Switching seamlessly to ${providerName} fallback (${normalizedBaseUrl}) with model: ${activeFallbackModel}${hasSessionOverride ? ' (session override)' : ''}`);
         Logger.notify('nscc Failover', `Switched seamlessly to ${providerName} (${activeFallbackModel})`);

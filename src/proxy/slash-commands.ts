@@ -284,7 +284,7 @@ export class SlashCommandHandler {
   public executeProxyAccount(arg: string, plainText = false, sessionId = 'default'): string {
     const format = (s: string) => (plainText ? this.stripMarkdown(s) : s);
     const store = AccountManager.loadStore();
-    const sessionActive = AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount;
+    const sessionActive = AccountManager.allDisabled() ? undefined : (AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount);
 
     if (!arg) {
       if (store.accounts.length === 0) {
@@ -296,9 +296,11 @@ export class SlashCommandHandler {
       const now = Date.now();
       const lines = store.accounts.map((acc, idx) => {
         const activeTag = acc.name === sessionActive ? ' *(active)*' : '';
-        const cooldownTag = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
-          : '';
+        const cooldownTag = acc.disabled
+          ? ' [nonaktif]'
+          : acc.cooldownUntil && acc.cooldownUntil > now
+            ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
+            : '';
         return `${idx + 1}. \`${acc.name}\`${activeTag}${cooldownTag}`;
       });
 
@@ -343,12 +345,14 @@ export class SlashCommandHandler {
       };
     }
     const now = Date.now();
-    const sessionActive = AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount;
+    const sessionActive = AccountManager.allDisabled() ? undefined : (AccountManager.resolveForSession(this.sessionAccounts.get(sessionId))?.name ?? store.activeAccount);
     return {
       items: store.accounts.map((acc) => {
-        const cooling = acc.cooldownUntil && acc.cooldownUntil > now
-          ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
-          : '';
+        const cooling = acc.disabled
+          ? ' [nonaktif]'
+          : acc.cooldownUntil && acc.cooldownUntil > now
+            ? ` [cooldown sampai ${fmtClock(acc.cooldownUntil)}]`
+            : '';
         return { id: acc.name, label: `${acc.name}${cooling}`, active: acc.name === sessionActive };
       }),
     };

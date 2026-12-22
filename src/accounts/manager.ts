@@ -7,6 +7,8 @@ export interface ClaudeAccount {
   token: string;
   addedAt: string;
   cooldownUntil?: number;
+  /** Switched off by the user: never selected, never rotated to, until re-enabled. */
+  disabled?: boolean;
   /** Last limit snapshot seen in Anthropic response headers (percent 0-100, reset = epoch ms). */
   limits?: AccountLimits;
 }
@@ -83,11 +85,32 @@ export class AccountManager {
     return store;
   }
 
+  /** True when accounts exist but every one is switched off (Claude must not be used at all). */
+  public static allDisabled(): boolean {
+    const { accounts } = this.loadStore();
+    return accounts.length > 0 && accounts.every((a) => a.disabled);
+  }
+
+  /** Switch an account off/on. Switching off the default moves the default to the next enabled account. */
+  public static setEnabled(name: string, enabled: boolean): AccountsStore {
+    const store = this.loadStore();
+    const target = store.accounts.find((a) => a.name === name);
+    if (!target) throw new Error(`Account "${name}" not found.`);
+    target.disabled = enabled ? undefined : true;
+    if (!enabled && store.activeAccount === name) {
+      store.activeAccount = store.accounts.find((a) => !a.disabled)?.name;
+    } else if (enabled && !store.activeAccount) {
+      store.activeAccount = name;
+    }
+    this.saveStore(store);
+    return store;
+  }
+
   public static removeAccount(name: string): AccountsStore {
     const store = this.loadStore();
     store.accounts = store.accounts.filter((a) => a.name !== name);
     if (store.activeAccount === name) {
-      store.activeAccount = store.accounts[0]?.name;
+      store.activeAccount = (store.accounts.find((a) => !a.disabled) ?? store.accounts[0])?.name;
     }
     this.saveStore(store);
     return store;
@@ -103,6 +126,9 @@ export class AccountManager {
     if (!target) {
       throw new Error(`Account "${name}" not found.`);
     }
+    if (target.disabled) {
+      throw new Error(`Account "${name}" is disabled. Enable it first: nscc account enable ${name}`);
+    }
     target.cooldownUntil = undefined;
     if (setGlobalDefault) store.activeAccount = target.name;
     this.saveStore(store);
@@ -113,7 +139,7 @@ export class AccountManager {
   public static resolveForSession(sessionAccount?: string, now = Date.now()): ClaudeAccount | undefined {
     if (sessionAccount) {
       const pinned = this.loadStore().accounts.find((a) => a.name === sessionAccount);
-      if (pinned && (!pinned.cooldownUntil || pinned.cooldownUntil <= now)) return pinned;
+      if (pinned && !pinned.disabled && (!pinned.cooldownUntil || pinned.cooldownUntil <= now)) return pinned;
     }
     return this.getActiveAccount(now);
   }
@@ -122,7 +148,7 @@ export class AccountManager {
     const store = this.loadStore();
     if (store.accounts.length === 0) return undefined;
 
-    const isAvailable = (a: ClaudeAccount) => !a.cooldownUntil || a.cooldownUntil <= now;
+    const isAvailable = (a: ClaudeAccount) => !a.disabled && (!a.cooldownUntil || a.cooldownUntil <= now);
 
     if (store.activeAccount) {
       const current = store.accounts.find((a) => a.name === store.activeAccount);
@@ -191,7 +217,7 @@ export class AccountManager {
     const total = store.accounts.length;
     for (let offset = 1; offset < total; offset++) {
       const candidate = store.accounts[(currentIdx + offset) % total];
-      if (!candidate.cooldownUntil || candidate.cooldownUntil <= now) {
+      if (!candidate.disabled && (!candidate.cooldownUntil || candidate.cooldownUntil <= now)) {
         if (setGlobalDefault) store.activeAccount = candidate.name;
         this.saveStore(store);
         return candidate;

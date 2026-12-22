@@ -13,7 +13,7 @@ import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
 import { listDir, mimeFor, resolveInside } from './files.js';
-import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
+import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
@@ -206,7 +206,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const cfg = ConfigManager.loadConfig();
     const now = Date.now();
     return {
-      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
+      allDisabled: store.accounts.length > 0 && store.accounts.every((a) => a.disabled),
+      accounts: store.accounts.map((a) => ({ name: a.name, active: a.name === store.activeAccount, disabled: Boolean(a.disabled), cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0, limits: a.limits ?? null })),
       now,
       fallback: { provider: cfg.fallback.provider, baseUrl: cfg.fallback.baseUrl, model: cfg.fallback.model, hasKey: Boolean(cfg.fallback.apiKey), enabled: cfg.fallback.enabled, forceFallback: cfg.fallback.forceFallback },
       presets: Object.keys(PROVIDER_PRESETS),
@@ -222,6 +223,15 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   api.post('/settings/accounts/default', (req, res) => {
     try {
       AccountManager.useAccount(String(req.body?.name ?? ''), true);
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(404).json({ error: e.message });
+    }
+  });
+  api.post('/settings/accounts/:name/enabled', (req, res) => {
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled harus true/false' });
+    try {
+      AccountManager.setEnabled(req.params.name, req.body.enabled);
       res.json(settingsView());
     } catch (e: any) {
       res.status(404).json({ error: e.message });
@@ -280,7 +290,65 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.json(state.workspaces);
   });
 
-  api.get('/sessions', (_req, res) => res.json(listLive()));
+  // ---- pin & tidur: catatan sesi bertahan walau proses tmux mati (juga setelah Mac restart) ----
+  const matchLive = (live: ReturnType<typeof listLive>, r: { key: string; tid?: string }) => live.find((s) => s.id === r.tid || s.cid === r.key || s.rid === r.key);
+  api.get('/sessions', (_req, res) => {
+    const live = listLive();
+    res.json(live.map((s) => ({ ...s, pinned: state.saved.some((r) => r.pinned && matchLive([s], r)) })));
+  });
+  api.get('/sleeping', (_req, res) => {
+    const live = listLive();
+    res.json(state.saved.filter((r) => !matchLive(live, r)));
+  });
+  api.post('/sessions/:id/pin', (req, res) => {
+    const s = listLive().find((x) => x.id === req.params.id);
+    if (!s) return res.status(404).json({ error: 'sesi tidak ada' });
+    const want = req.body?.pinned !== false;
+    const key = resumableId(s.id) || s.cid || s.rid;
+    const i = state.saved.findIndex((r) => r.tid === s.id || r.key === key);
+    if (want) {
+      if (i >= 0) Object.assign(state.saved[i], { pinned: true, tid: s.id, key: key || state.saved[i].key, cwd: s.cwd });
+      else state.saved.push({ key, cwd: s.cwd, pinned: true, tid: s.id });
+    } else if (i >= 0) state.saved.splice(i, 1);
+    saveState(state);
+    res.json({ ok: true, pinned: want });
+  });
+  api.post('/sessions/:id/sleep', (req, res) => {
+    const s = listLive().find((x) => x.id === req.params.id);
+    if (!s) return res.status(404).json({ error: 'sesi tidak ada' });
+    const key = resumableId(s.id);
+    if (!key) return res.status(409).json({ error: 'Sesi ini belum punya percakapan tersimpan, jadi tidak bisa dibangunkan lagi. Gunakan Matikan saja.' });
+    try {
+      const i = state.saved.findIndex((r) => r.tid === s.id || r.key === key || r.key === s.cid || r.key === s.rid);
+      const rec = { key, cwd: s.cwd, pinned: i >= 0 ? state.saved[i].pinned : false, sleptAt: Date.now() };
+      if (i >= 0) state.saved[i] = rec; else state.saved.push(rec);
+      saveState(state);
+      killSession(s.id);
+      res.json({ ok: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+  api.post('/sleeping/:key/wake', (req, res) => {
+    const rec = state.saved.find((r) => r.key === req.params.key);
+    if (!rec) return res.status(404).json({ error: 'sesi tidak tercatat' });
+    if (matchLive(listLive(), rec)) return res.status(409).json({ error: 'sesi ini sudah hidup' });
+    const cwd = resolveInside(rec.cwd, roots());
+    if (!cwd) return res.status(403).json({ error: 'folder bukan workspace lagi' });
+    try {
+      rec.tid = createSession(cwd, cliPath, rec.key);
+      delete rec.sleptAt;
+      saveState(state);
+      res.json({ id: rec.tid });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+  api.delete('/sleeping/:key', (req, res) => {
+    state.saved = state.saved.filter((r) => r.key !== req.params.key);
+    saveState(state);
+    res.json({ ok: true });
+  });
   api.post('/sessions', (req, res) => {
     const cwd = resolveInside(String(req.body?.cwd ?? ''), roots());
     if (!cwd) return res.status(403).json({ error: 'folder bukan workspace' });
@@ -292,6 +360,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
   api.delete('/sessions/:id', (req, res) => {
     try {
+      const s = listLive().find((x) => x.id === req.params.id);
+      if (s) { state.saved = state.saved.filter((r) => !matchLive([s], r)); saveState(state); } // dimatikan = dihapus, bukan tidur
       killSession(req.params.id);
       res.json({ ok: true });
     } catch (e: any) {

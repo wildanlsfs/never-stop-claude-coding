@@ -13,6 +13,8 @@ export interface LiveSession {
   cwd: string;
   created: number;
   activity: number;
+  cid: string;
+  rid: string;
 }
 
 export interface HistorySession {
@@ -60,14 +62,14 @@ function paneStatus(id: string): PaneStatus {
 export function listLive(): LiveSession[] {
   try {
     // '|' is printable (tmux rewrites tabs/control chars); cwd may contain it, so split from both ends.
-    const out = tmux(['list-sessions', '-F', '#{session_name}|#{session_created}|#{session_activity}|#{session_path}']);
+    const out = tmux(['list-sessions', '-F', '#{session_name}|#{session_created}|#{session_activity}|#{@cid}|#{@rid}|#{session_path}']);
     return out
       .split('\n')
       .filter((l) => l.startsWith(PREFIX))
       .map((l) => {
-        const [name, created, activity, ...rest] = l.split('|');
+        const [name, created, activity, cid, rid, ...rest] = l.split('|');
         const id = name.slice(PREFIX.length);
-        return { id, status: paneStatus(id), cwd: rest.join('|'), created: +created * 1000, activity: +activity * 1000 };
+        return { id, status: paneStatus(id), cwd: rest.join('|'), created: +created * 1000, activity: +activity * 1000, cid, rid };
       });
   } catch {
     return []; // no tmux server running yet
@@ -540,4 +542,15 @@ export function saveUpload(id: string, name: string, data: Buffer): { rel: strin
   const file = `${Date.now().toString(36)}-${safeUploadName(name)}`;
   fs.writeFileSync(path.join(dir, file), data, { mode: 0o600 });
   return { rel: `${UPLOAD_DIR}/${file}`, abs: path.join(dir, file), size: data.length };
+}
+
+/** Id percakapan Claude yang bisa di-resume untuk sesi ini (null bila belum ada percakapan tersimpan). */
+export function resumableId(id: string): string | null {
+  if (!SAFE_ID.test(id)) return null;
+  try {
+    const tp = transcriptPath(id);
+    return tp && fs.existsSync(tp) ? path.basename(tp, '.jsonl') : null;
+  } catch {
+    return null;
+  }
 }
