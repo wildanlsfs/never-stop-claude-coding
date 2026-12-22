@@ -3,10 +3,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+export interface SavedSession {
+  key: string;
+  cwd: string;
+  pinned: boolean;
+  tid?: string;
+  sleptAt?: number;
+  title?: string;
+}
+
 export interface WebState {
   token: string;
   workspaces: { name: string; path: string }[];
   hiddenHistory: string[];
+  /** Sesi yang di-pin atau ditidurkan; kunci = id percakapan Claude (bisa di-resume). */
+  saved: SavedSession[];
   devices: { hash: string; name: string; created: number; last: number }[];
 }
 
@@ -16,11 +27,11 @@ const FILE = path.join(DIR, 'web.json');
 export function loadState(): WebState {
   try {
     const s = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    if (s.token) return { token: s.token, workspaces: s.workspaces ?? [], hiddenHistory: s.hiddenHistory ?? [], devices: s.devices ?? [] };
+    if (s.token) return { token: s.token, workspaces: s.workspaces ?? [], hiddenHistory: s.hiddenHistory ?? [], saved: s.saved ?? [], devices: s.devices ?? [] };
   } catch {
     // fall through to fresh state
   }
-  const fresh: WebState = { token: crypto.randomBytes(24).toString('hex'), workspaces: [], hiddenHistory: [], devices: [] };
+  const fresh: WebState = { token: crypto.randomBytes(24).toString('hex'), workspaces: [], hiddenHistory: [], saved: [], devices: [] };
   saveState(fresh);
   return fresh;
 }

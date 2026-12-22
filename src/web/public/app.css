@@ -509,3 +509,14 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
 .acts2{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .warnbox{margin:8px 0;padding:12px 14px;border:1px solid var(--warn);border-radius:12px;background:color-mix(in srgb,var(--warn) 14%,transparent);line-height:1.45}
 @media (pointer:coarse),(max-width:760px){.acts2{width:100%}.acts2 button{flex:1 1 auto;min-height:44px}}
+
+/* pin & tidur */
+#secLive .xkill.pin.on{color:#e3b341;border-color:#e3b341;opacity:1;pointer-events:auto}
+#secLive .row:has(.pin.on) .pin{opacity:1;pointer-events:auto}
+.row.zz{opacity:.62}.row.zz:hover,.row.zz:focus-visible{opacity:1}
+.dot.zz{background:var(--dim)}
+.zzh{padding:10px 12px 4px;font-size:11px;letter-spacing:.04em;color:var(--dim);text-transform:uppercase}
+.card.zz{opacity:.8}
+.att button[data-retryatt]{color:var(--warn,#e3b341)}
+html[data-side=rail] .zzh{display:none}
+@media (pointer:coarse),(max-width:760px){#side.manage #secLive .xkill{display:inline-flex}#secLive .xkill.pin{display:inline-flex;align-items:center;justify-content:center}}
