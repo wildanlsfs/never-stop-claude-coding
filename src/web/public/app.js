@@ -1275,6 +1275,8 @@ function lookTab() {
   openTab('look', '🎨 Tampilan', (pane) => {
     const box = document.createElement('div'); box.className = 'home settings'; pane.append(box);
     const seg = (key, def, opts) => `<div class="opts" role="group">${opts.map(([v, n, d]) => `<button class="opt" data-pref="${key}" data-val="${v}" aria-pressed="${store.get(key, def) === v}" ${d ? `title="${esc(d)}"` : ''}>${esc(n)}</button>`).join('')}</div>`;
+    let autoH = 3;
+    json('/autosleep').then((j) => { autoH = j.hours; draw(); }).catch(() => {});
     const draw = () => {
       const cur = store.get('theme', 'sistem');
       box.innerHTML = `
@@ -1293,10 +1295,15 @@ function lookTab() {
         <div class="empty">Di laptop, tombol <b>«</b> di sidebar mengecilkannya jadi rel ikon.</div>
         <h2>Kepadatan <small class="dimtag">(hanya untuk mouse/laptop)</small></h2>
         ${seg('density', '', [['', 'Nyaman'], ['rapat', 'Rapat']])}
+        <h2>Tidur otomatis <small class="dimtag">(berlaku untuk semua perangkat)</small></h2>
+        <div class="opts" role="group">${[[0, 'Mati'], [1, '1 jam'], [3, '3 jam'], [6, '6 jam'], [12, '12 jam'], [24, '24 jam']].map(([v, n]) => `<button class="opt" data-asleep="${v}" aria-pressed="${autoH === v}">${n}</button>`).join('')}</div>
+        <div class="empty">Sesi yang sudah <b>siap</b> dan tidak dipakai selama itu ditidurkan sendiri agar RAM lega (sesi yang sedang bekerja atau menunggu jawaban tidak disentuh). Ketuk sesi tidur di sidebar untuk membangunkannya, percakapan tetap utuh.</div>
         <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
         <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
     };
     box.addEventListener('click', (e) => {
+      const as = e.target.closest('[data-asleep]');
+      if (as) { api('/autosleep', 'POST', { hours: +as.dataset.asleep }).then((r) => r.json()).then((j) => { autoH = j.hours ?? autoH; draw(); toast(autoH ? `Tidur otomatis: ${autoH} jam menganggur` : 'Tidur otomatis dimatikan'); }); return; }
       const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
       if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
       if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();

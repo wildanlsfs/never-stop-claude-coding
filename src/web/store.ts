@@ -18,6 +18,8 @@ export interface WebState {
   hiddenHistory: string[];
   /** Sesi yang di-pin atau ditidurkan; kunci = id percakapan Claude (bisa di-resume). */
   saved: SavedSession[];
+  /** Tidurkan otomatis sesi yang menganggur selama sekian jam (0 = mati). */
+  autoSleepHours: number;
   devices: { hash: string; name: string; created: number; last: number }[];
 }
 
@@ -27,11 +29,11 @@ const FILE = path.join(DIR, 'web.json');
 export function loadState(): WebState {
   try {
     const s = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    if (s.token) return { token: s.token, workspaces: s.workspaces ?? [], hiddenHistory: s.hiddenHistory ?? [], saved: s.saved ?? [], devices: s.devices ?? [] };
+    if (s.token) return { token: s.token, workspaces: s.workspaces ?? [], hiddenHistory: s.hiddenHistory ?? [], saved: s.saved ?? [], autoSleepHours: Number.isFinite(s.autoSleepHours) ? s.autoSleepHours : 3, devices: s.devices ?? [] };
   } catch {
     // fall through to fresh state
   }
-  const fresh: WebState = { token: crypto.randomBytes(24).toString('hex'), workspaces: [], hiddenHistory: [], saved: [], devices: [] };
+  const fresh: WebState = { token: crypto.randomBytes(24).toString('hex'), workspaces: [], hiddenHistory: [], saved: [], autoSleepHours: 3, devices: [] };
   saveState(fresh);
   return fresh;
 }
