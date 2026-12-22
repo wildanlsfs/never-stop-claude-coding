@@ -169,9 +169,9 @@ function renderLive() {
   $('#liveCount').textContent = all.length;
   const wc = $('#waitCount'); wc.hidden = !waiting; wc.textContent = '⚠ ' + waiting; wc.title = waiting + ' sesi menunggu jawaban Anda';
   $('#sideFilter').hidden = all.length < 7;
-  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${s.pinned ? '★ ' : ''}${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill pin${s.pinned ? ' on' : ''}" data-pin="${s.id}" data-on="${s.pinned ? 0 : 1}" title="${s.pinned ? 'Lepas pin' : 'Pin ke atas'}" aria-label="${s.pinned ? 'Lepas pin' : 'Pin'} ${esc(nm)}">${STAR(s.pinned)}</button><button class="xkill" data-sleep="${s.id}" title="Tidurkan (hemat RAM, bisa dibangunkan)" aria-label="Tidurkan ${esc(nm)}">💤</button><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
-  const zhtml = zz.map((r) => { const nm = base(r.cwd); return `<div class="row zz" data-wake="${esc(r.key)}" role="button" tabindex="0" title="Ketuk untuk membangunkan: ${esc(r.cwd)}"><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot zz"></i></span><div class="grow"><div class="t">${r.pinned ? '★ ' : ''}${esc(nm)}</div><small>💤 tidur · ketuk untuk bangun</small></div><button class="xkill" data-forget="${esc(r.key)}" title="Hapus dari daftar" aria-label="Hapus ${esc(nm)} dari daftar">✕</button></div>`; }).join('');
-  const full = html + (zhtml ? `<div class="zzh">💤 Tidur · ${zz.length}</div>` + zhtml : '');
+  const html = list.map((s) => { const nm = labelFor(s); return `<div class="row ${s.status}${s.id === cur ? ' on' : ''}" data-open="${s.id}" role="button" tabindex="0" title="${esc(nm)} — ${STATUS[s.status]}" ${s.id === cur ? 'aria-current="true"' : ''}><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot ${s.status}"></i></span><div class="grow"><div class="t">${s.pinned ? '★ ' : ''}${esc(nm)}</div><small>${STATUS[s.status]}</small></div><button class="xkill pin${s.pinned ? ' on' : ''}" data-pin="${s.id}" data-on="${s.pinned ? 0 : 1}" title="${s.pinned ? 'Lepas pin' : 'Pin ke atas'}" aria-label="${s.pinned ? 'Lepas pin' : 'Pin'} ${esc(nm)}">${STAR(s.pinned)}</button><button class="xkill" data-sleep="${s.id}" title="Jeda (hemat RAM, bisa dilanjutkan)" aria-label="Jeda ${esc(nm)}">⏸</button><button class="xkill" data-kill="${s.id}" title="Matikan sesi" aria-label="Matikan sesi ${esc(nm)}">✕</button></div>`; }).join('') || `<div class="empty">${q ? 'Tidak ada yang cocok.' : 'Belum ada sesi.'}</div>`;
+  const zhtml = zz.map((r) => { const nm = base(r.cwd); return `<div class="row zz" data-wake="${esc(r.key)}" role="button" tabindex="0" title="Ketuk untuk melanjutkan: ${esc(r.cwd)}"><span class="av" style="--h:${hue(nm)}"><b>${esc(nm.trim().charAt(0).toUpperCase() || '?')}</b><i class="dot zz"></i></span><div class="grow"><div class="t">${r.pinned ? '★ ' : ''}${esc(nm)}</div><small>⏸ dijeda · ketuk untuk lanjut</small></div><button class="xkill" data-forget="${esc(r.key)}" title="Hapus dari daftar" aria-label="Hapus ${esc(nm)} dari daftar">✕</button></div>`; }).join('');
+  const full = html + (zhtml ? `<div class="zzh">⏸ Dijeda · ${zz.length}</div>` + zhtml : '');
   if (box.dataset.h !== full) {
     const f = box.contains(document.activeElement) ? document.activeElement.dataset?.open : null;
     box.innerHTML = full; box.dataset.h = full;
@@ -278,22 +278,22 @@ async function pinSession(id, pinned) {
 async function sleepSession(id) {
   const s = state.live.find((x) => x.id === id);
   const warn = s?.status === 'working' ? 'Claude sedang bekerja, pekerjaannya akan terputus. ' : '';
-  if (!(await ask('Tidurkan sesi?', warn + 'Proses dihentikan agar RAM lega. Percakapan tetap tersimpan dan bisa dibangunkan lagi kapan saja. Proses latar (mis. dev server) ikut berhenti.', 'Tidurkan'))) return;
+  if (!(await ask('Jeda sesi?', warn + 'Proses dihentikan agar RAM lega. Percakapan tetap tersimpan dan bisa dilanjutkan lagi kapan saja. Proses latar (mis. dev server) ikut berhenti.', 'Jeda'))) return;
   const r = await api(`/sessions/${id}/sleep`, 'POST'); const j = await r.json().catch(() => ({}));
-  if (!r.ok) return toast(j.error || 'Gagal menidurkan', true);
-  closeTab('t:' + id); toast('Sesi ditidurkan 💤'); await refreshLive(); renderHome();
+  if (!r.ok) return toast(j.error || 'Gagal menjeda', true);
+  closeTab('t:' + id); toast('Sesi dijeda ⏸'); await refreshLive(); renderHome();
 }
 async function wakeSession(key) {
-  toast('Membangunkan sesi…');
+  toast('Melanjutkan sesi…');
   const r = await api(`/sleeping/${encodeURIComponent(key)}/wake`, 'POST'); const j = await r.json().catch(() => ({}));
-  if (!r.ok) return toast(j.error || 'Gagal membangunkan', true);
+  if (!r.ok) return toast(j.error || 'Gagal melanjutkan', true);
   await refreshLive(); renderHome(); openTerm(j.id);
 }
 async function forgetSleeping(key) {
-  if (!(await ask('Hapus dari daftar?', 'Catatan sesi tidur ini dihapus dari daftar. Percakapannya tetap ada di Riwayat sesi.', 'Hapus'))) return;
+  if (!(await ask('Hapus dari daftar?', 'Catatan sesi yang dijeda ini dihapus dari daftar. Percakapannya tetap ada di Riwayat sesi.', 'Hapus'))) return;
   await api(`/sleeping/${encodeURIComponent(key)}`, 'DELETE'); await refreshLive(); renderHome();
 }
-/** Tombol pin / tidur / bangun: dipakai sidebar dan Beranda. */
+/** Tombol pin / jeda / lanjut: dipakai sidebar dan Beranda. */
 function sessAct(t) {
   let b;
   if ((b = t.closest('[data-pin]'))) { pinSession(b.dataset.pin, b.dataset.on === '1'); return true; }
@@ -354,8 +354,13 @@ function readDialog(t) {
   const label = (l) => l.replace(/^\s*[❯>]?\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
   const good = (o) => /^(yes|use this)(?!.*(always|all future|auto mode|don.t ask|allow all|during this session|all edits|for this session))/i.test(o);
   const bad = (o) => /^(no\b|continue without|deny|reject)/i.test(o);
-  const opts = (cur < 0 ? [] : lines.slice(a, b + 1).map(label).filter(Boolean)).map((o) => ({ label: o, rank: good(o) ? 0 : bad(o) ? 2 : 1 }));
+  // Menu bernomor ("1. Pilihan" + baris penjelasan di bawahnya): hanya baris bernomor yang jadi tombol.
+  const NUM = /^\s*[❯>]?\s*\d+[.)]\s+\S/;
+  const run = cur < 0 ? [] : lines.slice(a, b + 1);
+  const numbered = run.filter((l) => NUM.test(l));
+  const opts = (numbered.length >= 2 ? numbered : run).map(label).filter(Boolean).map((o) => ({ label: o, rank: good(o) ? 0 : bad(o) ? 2 : 1 }));
   // pertanyaan = baris tak kosong tepat di atas pilihan; detail = baris di atasnya sampai batas kotak
+  if (numbered.length >= 2) { const f = lines.findIndex((l, k) => k >= a && NUM.test(l)); if (f > a) a = f; }
   let q = a - 1; while (cur >= 0 && q >= 0 && (!lines[q].trim() || RULE.test(lines[q]))) q--;
   const det = [];
   const unbox = (l) => l.replace(/^\s*[│┃]\s?/, '').replace(/\s?[│┃]\s*$/, '');
@@ -490,14 +495,14 @@ function renderHome() {
   const ORD = { waiting: 0, working: 1, idle: 2 };
   const sorted = [...state.live].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
   const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="grow">${esc(labelFor(s))}</span><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? dialogHtml(d) : '<small>Membaca layar…</small>'}</div>`; }).join('');
-  const zzs = [...state.sleep].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)).map((r) => `<div class="card zz"><div class="h"><span>💤</span><div class="grow">${r.pinned ? '★ ' : ''}${esc(base(r.cwd))}</div><span class="badge">tidur</span></div><small>${esc(r.cwd)}</small><div class="acts"><button class="primary" data-wake="${esc(r.key)}">▶ Bangunkan</button><button class="danger" data-forget="${esc(r.key)}">Hapus</button></div></div>`).join('');
+  const zzs = [...state.sleep].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)).map((r) => `<div class="card zz"><div class="h"><span>⏸</span><div class="grow">${r.pinned ? '★ ' : ''}${esc(base(r.cwd))}</div><span class="badge">dijeda</span></div><small>${esc(r.cwd)}</small><div class="acts"><button class="primary" data-wake="${esc(r.key)}">▶ Lanjutkan</button><button class="danger" data-forget="${esc(r.key)}">Hapus</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   const html = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
     <div id="attnBox"></div>
     ${accountCard(state.stats.account)}
     ${state.live.length ? '' : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
-    ${zzs ? `<h2>💤 Sesi tidur <span class="cnt">${state.sleep.length}</span></h2><div class="grid">${zzs}</div>` : ''}
+    ${zzs ? `<h2>⏸ Sesi dijeda <span class="cnt">${state.sleep.length}</span></h2><div class="grid">${zzs}</div>` : ''}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>
     <div class="searchbox"><input type="search" id="hq" placeholder="🔍 Cari di semua percakapan…" value="${esc(histQuery)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></div>
@@ -1295,15 +1300,15 @@ function lookTab() {
         <div class="empty">Di laptop, tombol <b>«</b> di sidebar mengecilkannya jadi rel ikon.</div>
         <h2>Kepadatan <small class="dimtag">(hanya untuk mouse/laptop)</small></h2>
         ${seg('density', '', [['', 'Nyaman'], ['rapat', 'Rapat']])}
-        <h2>Tidur otomatis <small class="dimtag">(berlaku untuk semua perangkat)</small></h2>
+        <h2>Jeda otomatis <small class="dimtag">(berlaku untuk semua perangkat)</small></h2>
         <div class="opts" role="group">${[[0, 'Mati'], [1, '1 jam'], [3, '3 jam'], [6, '6 jam'], [12, '12 jam'], [24, '24 jam']].map(([v, n]) => `<button class="opt" data-asleep="${v}" aria-pressed="${autoH === v}">${n}</button>`).join('')}</div>
-        <div class="empty">Sesi yang sudah <b>siap</b> dan tidak dipakai selama itu ditidurkan sendiri agar RAM lega (sesi yang sedang bekerja atau menunggu jawaban tidak disentuh). Ketuk sesi tidur di sidebar untuk membangunkannya, percakapan tetap utuh.</div>
+        <div class="empty">Sesi yang sudah <b>siap</b> dan tidak dipakai selama itu dijeda sendiri agar RAM lega (sesi yang sedang bekerja atau menunggu jawaban tidak disentuh). Ketuk sesi yang dijeda di sidebar untuk melanjutkannya, percakapan tetap utuh.</div>
         <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
         <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
     };
     box.addEventListener('click', (e) => {
       const as = e.target.closest('[data-asleep]');
-      if (as) { api('/autosleep', 'POST', { hours: +as.dataset.asleep }).then((r) => r.json()).then((j) => { autoH = j.hours ?? autoH; draw(); toast(autoH ? `Tidur otomatis: ${autoH} jam menganggur` : 'Tidur otomatis dimatikan'); }); return; }
+      if (as) { api('/autosleep', 'POST', { hours: +as.dataset.asleep }).then((r) => r.json()).then((j) => { autoH = j.hours ?? autoH; draw(); toast(autoH ? `Jeda otomatis: ${autoH} jam menganggur` : 'Jeda otomatis dimatikan'); }); return; }
       const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
       if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
       if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();

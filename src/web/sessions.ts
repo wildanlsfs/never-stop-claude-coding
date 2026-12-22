@@ -471,10 +471,14 @@ export function chooseOption(id: string, label: string): boolean {
   let a = start, b = start;
   while (a > 0 && lines[a - 1].trim() && !/^[─━]+$/.test(lines[a - 1].trim()) && /^\s{2,}\S/.test(lines[a - 1])) a--;
   while (b + 1 < lines.length && lines[b + 1].trim() && /^\s{2,}\S/.test(lines[b + 1]) && !/enter to confirm|esc to/i.test(lines[b + 1])) b++;
-  const items = lines.slice(a, b + 1).map(opt);
+  // Menu bernomor: baris penjelasan di bawah tiap pilihan tidak dihitung sebagai pilihan.
+  const NUM = /^\s*[❯>]?\s*\d+[.)]\s+\S/;
+  const idx = Array.from({ length: b - a + 1 }, (_, k) => a + k);
+  const pick = idx.filter((k) => NUM.test(lines[k])).length >= 2 ? idx.filter((k) => NUM.test(lines[k])) : idx;
+  const items = pick.map((k) => opt(lines[k]));
   const want = items.findIndex((t) => t.toLowerCase().includes(label.toLowerCase()));
   if (want < 0) return false;
-  const delta = want - (start - a);
+  const delta = want - Math.max(0, pick.indexOf(start));
   const keys = Array(Math.abs(delta)).fill(delta > 0 ? 'Down' : 'Up');
   tmux(['send-keys', '-t', PREFIX + id, ...keys, 'Enter']);
   return true;
