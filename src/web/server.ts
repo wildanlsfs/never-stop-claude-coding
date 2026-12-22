@@ -328,7 +328,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const s = listLive().find((x) => x.id === req.params.id);
     if (!s) return res.status(404).json({ error: 'sesi tidak ada' });
     try {
-      if (!sleepSession(s)) return res.status(409).json({ error: 'Sesi ini belum punya percakapan tersimpan, jadi tidak bisa dibangunkan lagi. Gunakan Matikan saja.' });
+      if (!sleepSession(s)) return res.status(409).json({ error: 'Sesi ini belum punya percakapan tersimpan, jadi tidak bisa dilanjutkan lagi. Gunakan Matikan saja.' });
       res.json({ ok: true });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
@@ -342,14 +342,14 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     saveState(state);
     res.json({ hours: h });
   });
-  // Tidur otomatis: sesi yang siap (bukan bekerja / menunggu jawaban) dan sudah diam lebih dari N jam.
+  // Jeda otomatis: sesi yang siap (bukan bekerja / menunggu jawaban) dan sudah diam lebih dari N jam.
   const autoSleepTimer = setInterval(() => {
     const h = state.autoSleepHours;
     if (!h) return;
     for (const s of listLive()) {
       if (s.status !== 'idle' || Date.now() - s.activity < h * 3_600_000) continue;
       try {
-        if (sleepSession(s)) console.log(`[auto-sleep] sesi ${s.id} (${s.cwd}) ditidurkan setelah ${h} jam menganggur`);
+        if (sleepSession(s)) console.log(`[auto-sleep] sesi ${s.id} (${s.cwd}) dijeda setelah ${h} jam menganggur`);
       } catch {
         // coba lagi di putaran berikut
       }
