@@ -531,3 +531,13 @@ html[data-side=rail] .zzh{display:none}
   #secLive .row .xkill:nth-last-child(3){right:76px}
   #secLive .row:hover .grow,#secLive .row:focus-within .grow{padding-right:104px}
 }
+
+.xkill svg.star{display:block;margin:auto}
+.xkill:has(.star.on){color:#d99a00;border-color:#d99a00}
+/* layar sempit / sentuh: tombol aksi di baris kedua, lebar nama tetap penuh */
+@media (pointer:coarse),(max-width:760px){
+  #side.manage #secLive .row{flex-wrap:wrap;row-gap:6px;padding-bottom:8px}
+  #side.manage #secLive .row .grow{flex:1 1 calc(100% - 56px);min-width:0}
+  #side.manage #secLive .row .xkill{flex:1 1 0;width:auto;height:40px;margin:0;display:inline-flex;align-items:center;justify-content:center}
+  #side.manage #secLive .row .xkill:first-of-type{margin-left:44px}
+}
