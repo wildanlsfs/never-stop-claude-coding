@@ -489,14 +489,13 @@ function renderHome() {
   const ORD = { waiting: 0, working: 1, idle: 2 };
   const sorted = [...state.live].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || (ORD[x.status] ?? 3) - (ORD[y.status] ?? 3));
   const attn = sorted.filter((s) => s.status === 'waiting').map((s) => { const d = dlgs.get(s.id); return `<div class="card attn" data-sid="${s.id}"><div class="h"><span class="grow">${esc(labelFor(s))}</span><button class="sm" data-open="${s.id}">Buka sesi</button></div>${d ? dialogHtml(d) : '<small>Membaca layar…</small>'}</div>`; }).join('');
-  const live = sorted.map((s) => `<div class="card" data-open="${s.id}"><div class="h"><span class="dot ${s.status}"></span><div class="grow">${s.pinned ? '★ ' : ''}${esc(labelFor(s))}</div><span class="badge ${s.status}">${STATUS[s.status]}</span></div><small>${esc(s.cwd)}</small>${statBar(state.stats.live[s.id])}<div class="acts"><button class="primary" data-open="${s.id}">Buka</button><button data-pin="${s.id}" data-on="${s.pinned ? 0 : 1}">${s.pinned ? '★ Lepas pin' : '☆ Pin'}</button><button data-sleep="${s.id}" title="Hemat RAM, bisa dibangunkan">💤 Tidur</button><button class="danger" data-kill="${s.id}">Matikan</button></div></div>`).join('');
   const zzs = [...state.sleep].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0)).map((r) => `<div class="card zz"><div class="h"><span>💤</span><div class="grow">${r.pinned ? '★ ' : ''}${esc(base(r.cwd))}</div><span class="badge">tidur</span></div><small>${esc(r.cwd)}</small><div class="acts"><button class="primary" data-wake="${esc(r.key)}">▶ Bangunkan</button><button class="danger" data-forget="${esc(r.key)}">Hapus</button></div></div>`).join('');
   const ws = state.ws.map((w, i) => `<div class="card"><div class="h"><span>📁</span><div class="grow">${esc(w.name)}</div></div><small>${esc(w.path)}</small><div class="acts"><button class="primary" data-new="${i}">▶ Sesi baru</button><button class="danger" data-rm="${i}">Hapus</button></div></div>`).join('');
   const hist = state.hist.slice(0, 20).map((h) => `<div class="row" data-resume="${h.id}" data-cwd="${esc(h.cwd)}"><div class="grow"><div class="t">${esc(h.title)}</div><small>${esc(base(h.cwd))} · ${ago(h.mtime)}</small>${statBar(state.stats.hist[h.id])}</div><span class="badge">lanjutkan</span><button class="sm" data-hide="${h.id}" title="Sembunyikan dari riwayat">✕</button></div>`).join('');
   const html = `<div class="hero"><button class="primary" data-addws="1">＋ Tambah folder</button></div>
     <div id="attnBox"></div>
     ${accountCard(state.stats.account)}
-    <h2>Sesi aktif</h2>${live ? `<div class="grid">${live}</div>` : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
+    ${state.live.length ? '' : '<div class="empty">Belum ada sesi. Mulai dari folder di bawah.</div>'}
     ${zzs ? `<h2>💤 Sesi tidur <span class="cnt">${state.sleep.length}</span></h2><div class="grid">${zzs}</div>` : ''}
     <h2>Folder</h2>${ws ? `<div class="grid">${ws}</div>` : '<div class="empty">Belum ada folder. Tekan “Tambah folder”.</div>'}
     <h2>Riwayat sesi</h2>

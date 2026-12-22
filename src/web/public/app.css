@@ -511,12 +511,23 @@ button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc-bg);co
 @media (pointer:coarse),(max-width:760px){.acts2{width:100%}.acts2 button{flex:1 1 auto;min-height:44px}}
 
 /* pin & tidur */
-#secLive .xkill.pin.on{color:#e3b341;border-color:#e3b341;opacity:1;pointer-events:auto}
-#secLive .row:has(.pin.on) .pin{opacity:1;pointer-events:auto}
 .row.zz{opacity:.62}.row.zz:hover,.row.zz:focus-visible{opacity:1}
 .dot.zz{background:var(--dim)}
 .zzh{padding:10px 12px 4px;font-size:11px;letter-spacing:.04em;color:var(--dim);text-transform:uppercase}
 .card.zz{opacity:.8}
 .att button[data-retryatt]{color:var(--warn,#e3b341)}
 html[data-side=rail] .zzh{display:none}
-@media (pointer:coarse),(max-width:760px){#side.manage #secLive .xkill{display:inline-flex}#secLive .xkill.pin{display:inline-flex;align-items:center;justify-content:center}}
+
+/* perbaikan: kartu & sidebar tidak boleh meluber */
+.card .acts{flex-wrap:wrap}
+.card .acts button{flex:1 1 auto;min-width:0;white-space:nowrap}
+.card .acts button.primary{flex:1 1 100%}
+/* laptop: tombol aksi sidebar melayang di kanan baris saat disorot, tidak memakan lebar nama */
+@media (hover:hover) and (min-width:761px){
+  html:not([data-side=rail]) #secLive .row .xkill{display:none;position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;margin:0;background:var(--panel2);opacity:1;pointer-events:auto}
+  html:not([data-side=rail]) #secLive .row:hover .xkill,html:not([data-side=rail]) #secLive .row:focus-within .xkill{display:inline-flex;align-items:center;justify-content:center}
+  #secLive .row .xkill:nth-last-child(1){right:8px}
+  #secLive .row .xkill:nth-last-child(2){right:42px}
+  #secLive .row .xkill:nth-last-child(3){right:76px}
+  #secLive .row:hover .grow,#secLive .row:focus-within .grow{padding-right:104px}
+}
