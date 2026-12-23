@@ -1216,6 +1216,17 @@ function editorTab(p, name) {
 // ---------- hubungkan HP (QR) ----------
 let pairTimer = null;
 function closePair() { clearInterval(pairTimer); pairTimer = null; closeSheet(); }
+const devKind = (v) => (v.mobile ? '📱' : '💻');
+function devsHtml(devs) {
+  if (!devs.length) return '';
+  const on = devs.filter((v) => Date.now() - v.last < 5 * 60000).length;
+  const row = (v) => {
+    const live = Date.now() - v.last < 5 * 60000;
+    const det = [v.via, v.who, v.ip].filter(Boolean).map(esc).join(' · ');
+    return `<div class="dev"><span class="dvi">${devKind(v)}<i class="dot ${live ? 'idle' : 'zz'}"></i></span><div class="grow"><div><b>${esc(v.name)}</b>${v.current ? ' <span class="badge">perangkat ini</span>' : ''}</div><small class="path">${live ? '<span class="okc">● aktif sekarang</span>' : 'terakhir ' + ago(v.last)} · masuk ${ago(v.created)}</small>${det ? `<small class="path">${det}</small>` : ''}</div><button class="sm" data-rename="${v.id}" data-nm="${esc(v.name)}" title="Ganti nama">✎</button>${v.current ? '' : `<button class="sm danger" data-revoke="${v.id}">Putuskan</button>`}</div>`;
+  };
+  return `<h4 style="margin:10px 0 2px">Perangkat terhubung · ${devs.length} <small class="path">(${on} aktif sekarang)</small></h4>` + devs.map(row).join('');
+}
 async function showPair() {
   closeSide();
   const r = await api('/pair/new', 'POST'); const d = await r.json();
@@ -1228,10 +1239,20 @@ async function showPair() {
     <div class="qrbox"><div class="qr">${d.svg}</div>
       <div>Buka kamera HP, arahkan ke kode ini.<br><small class="path">Pastikan HP sudah login Tailscale. Kode sekali pakai.</small></div>
       <div class="path" id="qrleft"></div></div>
-    ${devs.length ? '<h4 style="margin:6px 0 0">Perangkat terhubung</h4>' + devs.map((v) => `<div class="dev"><div class="grow"><div>${esc(v.name)}</div><small class="path">dipakai ${ago(v.last)}</small></div><button class="sm danger" data-revoke="${v.id}">Putuskan</button></div>`).join('') : ''}
+    ${devsHtml(devs)}
     <div class="foot"><button data-c="1">Tutup</button></div>`, (s) => {
     s.onclick = async (e) => {
       if (e.target.dataset.c) return closePair();
+      const rn = e.target.closest('[data-rename]');
+      if (rn) {
+        closePair();
+        return sheet(`<h3>Nama perangkat</h3><input id="dvn" type="text" maxlength="40" value="${esc(rn.dataset.nm)}" placeholder="mis. HP Wildan, Laptop kantor" autocomplete="off"><div class="foot"><button data-r="0">Batal</button><button class="primary" data-r="1">Simpan</button></div>`, (sh) => {
+          const inp = $('#dvn', sh); inp.focus(); inp.select();
+          const save = async () => { const nm = inp.value.trim(); if (!nm) return; const r = await api('/devices/' + rn.dataset.rename, 'PATCH', { name: nm }); closeSheet(); if (!r.ok) return toast('Gagal mengganti nama', true); showPair(); };
+          inp.onkeydown = (e) => { if (e.key === 'Enter') save(); };
+          sh.onclick = (e) => { const r = e.target.dataset.r; if (r === '0') { closeSheet(); showPair(); } else if (r === '1') save(); };
+        });
+      }
       if (e.target.dataset.revoke) { await api('/devices/' + e.target.dataset.revoke, 'DELETE'); toast('Perangkat diputus'); closePair(); showPair(); }
     };
   });
