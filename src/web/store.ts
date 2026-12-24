@@ -20,7 +20,7 @@ export interface WebState {
   saved: SavedSession[];
   /** Tidurkan otomatis sesi yang menganggur selama sekian jam (0 = mati). */
   autoSleepHours: number;
-  devices: { hash: string; name: string; created: number; last: number }[];
+  devices: { hash: string; name: string; created: number; last: number; via?: string; ip?: string; who?: string; ua?: string }[];
 }
 
 const DIR = path.join(os.homedir(), '.nscc');

@@ -38,14 +38,25 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   const cliPath = path.join(projectRoot, 'dist/cli/index.js');
   const roots = () => state.workspaces.map((w) => w.path);
   const sha = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
-  const authed = (cookie: string | undefined) => {
+  /** Dari mana perangkat terhubung (jalur akses), siapa (akun Tailscale bila ada), dan alamat IP-nya. */
+  const originOf = (req: Pick<Request, 'headers' | 'socket'>) => {
+    const h = req.headers;
+    const host = String(h.host ?? '');
+    const first = (v: unknown) => String(v ?? '').split(',')[0].trim();
+    const via = h['cf-ray'] || h['cf-connecting-ip'] ? 'Cloudflare Tunnel' : h['tailscale-user-login'] ? 'Tailscale' : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) && !h['x-forwarded-for'] ? 'Laptop ini (lokal)' : h['x-forwarded-for'] ? 'Jaringan (proxy)' : 'Jaringan lokal';
+    const who = String(h['tailscale-user-name'] || h['tailscale-user-login'] || '').slice(0, 80) || undefined;
+    const ip = (first(h['cf-connecting-ip']) || first(h['x-forwarded-for']) || req.socket.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 45) || undefined;
+    return { via, who, ip, ua: String(h['user-agent'] ?? '').slice(0, 200) };
+  };
+  const authed = (cookie: string | undefined, req?: Pick<Request, 'headers' | 'socket'>) => {
     const c = cookieOf(cookie);
     if (!c) return false;
     if (safeEqual(c, state.token)) return true;
     const h = sha(c);
     const d = state.devices.find((x) => safeEqual(x.hash, h));
-    if (d && Date.now() - d.last > 3_600_000) {
-      d.last = Date.now(); // coarse "last seen"
+    if (d && Date.now() - d.last > 60_000) {
+      d.last = Date.now(); // "terakhir terlihat", presisi 1 menit
+      if (req) Object.assign(d, originOf(req));
       saveState(state);
     }
     return Boolean(d);
@@ -81,7 +92,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const cutoff = Date.now() - 90 * 86_400_000;
     // keep the list tidy: drop devices unseen for 90 days, and keep a single "this laptop" entry
     state.devices = state.devices.filter((d) => d.last > cutoff && !(name === 'Laptop ini' && d.name === 'Laptop ini'));
-    state.devices.push({ hash: sha(token), name: name || deviceNameFromUA(String(req.headers['user-agent'] ?? '')), created: Date.now(), last: Date.now() });
+    state.devices.push({ hash: sha(token), name: name || deviceNameFromUA(String(req.headers['user-agent'] ?? '')), created: Date.now(), last: Date.now(), ...originOf(req) });
     saveState(state);
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000${secure}`);
@@ -182,7 +193,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   app.use('/vendor/monaco', express.static(path.join(projectRoot, 'node_modules/monaco-editor/min')));
 
   const guard = (req: Request, res: Response, next: NextFunction) =>
-    authed(req.headers.cookie) ? next() : res.status(401).json({ error: 'unauthorized' });
+    authed(req.headers.cookie, req) ? next() : res.status(401).json({ error: 'unauthorized' });
   const api = express.Router();
   api.use(guard);
 
@@ -192,7 +203,23 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.json(p);
   });
   api.get('/pair/:id', (req, res) => res.json(pairings.status(req.params.id)));
-  api.get('/devices', (_req, res) => res.json(state.devices.map((d) => ({ id: d.hash.slice(0, 12), name: d.name, created: d.created, last: d.last }))));
+  api.get('/devices', (req, res) => {
+    const mine = cookieOf(req.headers.cookie) ? sha(cookieOf(req.headers.cookie)) : '';
+    res.json(
+      state.devices
+        .map((d) => ({ id: d.hash.slice(0, 12), name: d.name, created: d.created, last: d.last, via: d.via ?? '', ip: d.ip ?? '', who: d.who ?? '', mobile: /Android|iPhone|iPad|Mobile/.test(d.ua ?? d.name), current: d.hash === mine }))
+        .sort((a, b) => b.last - a.last),
+    );
+  });
+  api.patch('/devices/:id', (req, res) => {
+    const d = state.devices.find((x) => x.hash.slice(0, 12) === req.params.id);
+    const name = String(req.body?.name ?? '').trim().slice(0, 40);
+    if (!d) return res.status(404).json({ error: 'perangkat tidak ditemukan' });
+    if (!name) return res.status(400).json({ error: 'nama kosong' });
+    d.name = name;
+    saveState(state);
+    res.json({ ok: true });
+  });
   api.delete('/devices/:id', (req, res) => {
     state.devices = state.devices.filter((d) => d.hash.slice(0, 12) !== req.params.id);
     saveState(state);
@@ -570,7 +597,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     const origin = req.headers.origin;
     const sameOrigin = !origin || new URL(origin).host === req.headers.host;
     const id = url.searchParams.get('id') ?? '';
-    if (url.pathname !== '/ws' || !sameOrigin || !authed(req.headers.cookie) || !sessionExists(id)) {
+    if (url.pathname !== '/ws' || !sameOrigin || !authed(req.headers.cookie, req) || !sessionExists(id)) {
       socket.destroy();
       return;
     }
