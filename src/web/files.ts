@@ -26,6 +26,28 @@ export function resolveInside(requested: string, roots: string[]): string | null
   return null;
 }
 
+const IMG_EXT = /\.(png|jpe?g|gif|webp)$/i;
+/**
+ * Gambar di luar workspace yang boleh dipratinjau dari chat (mis. screenshot di folder scratchpad Claude di /tmp).
+ * Hanya berkas gambar, hanya di bawah folder home atau folder sementara, dan tidak lewat folder tersembunyi
+ * (.ssh, .aws, .config, ...) kecuali .nscc-uploads.
+ */
+export function resolveImage(requested: string, homeDir: string, tmpDirs: string[]): string | null {
+  try {
+    if (!IMG_EXT.test(requested)) return null;
+    const real = fs.realpathSync(path.resolve(requested));
+    if (!IMG_EXT.test(real) || !fs.statSync(real).isFile()) return null;
+    const bases = [homeDir, ...tmpDirs].map((b) => { try { return fs.realpathSync(b); } catch { return ''; } }).filter(Boolean);
+    const base = bases.find((b) => real.startsWith(b + path.sep));
+    if (!base) return null;
+    const rel = real.slice(base.length + 1).split(path.sep);
+    if (rel.slice(0, -1).some((seg) => seg.startsWith('.') && seg !== '.nscc-uploads')) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
 export function listDir(dir: string) {
   return fs
     .readdirSync(dir, { withFileTypes: true })

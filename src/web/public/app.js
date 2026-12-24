@@ -728,14 +728,24 @@ function buildChat(id, pane, getStatus, send) {
     const need = [...want].filter((p) => !refCache.has(cwd + '\n' + p));
     if (need.length) { try { const r = await json('/resolve', 'POST', { cwd, paths: need }); for (const p of need) refCache.set(cwd + '\n' + p, r[p] || null); } catch { return; } }
     const info = (p) => refCache.get(cwd + '\n' + p);
+    // Gambar yang disebut Claude (screenshot, hasil render, dst.): tampil langsung di bawah balon, tanpa buka Finder.
+    const shown = new Set();
+    const addThumb = (node, r) => {
+      const b = node.closest('.bubble'); if (!b || !r.img || shown.has(b.dataset.tk + r.abs)) return;
+      b.dataset.tk = b.dataset.tk || Math.random().toString(36).slice(2); shown.add(b.dataset.tk + r.abs);
+      let box = b.querySelector('.athumbs'); if (!box) { box = document.createElement('div'); box.className = 'athumbs'; const ft = b.querySelector('.bfoot'); ft ? b.insertBefore(box, ft) : b.append(box); }
+      const a = document.createElement('a'); a.className = 'athumb fref'; a.dataset.p = r.abs; a.title = base(r.abs);
+      a.innerHTML = `<img loading="lazy" src="${fileUrl(r.abs)}" alt="${esc(base(r.abs))}"><small>${esc(base(r.abs))}</small>`;
+      box.append(a);
+    };
     const mk = (text, r, tag) => { const a = document.createElement(tag); a.className = 'fref'; a.dataset.p = r.abs; a.dataset.dir = r.dir ? '1' : ''; a.textContent = text; a.title = 'Buka pratinjau'; return a; };
     for (const s of slots) {
       if (!s.node.isConnected) continue;
-      if (s.text) { const r = info(s.text); if (r) s.node.replaceWith(mk(s.node.textContent, r, 'code')); continue; }
+      if (s.text) { const r = info(s.text); if (r) { addThumb(s.node, r); s.node.replaceWith(mk(s.node.textContent, r, 'code')); } continue; }
       const val = s.node.nodeValue, frag = document.createDocumentFragment(); let last = 0, hit = false;
       for (const m of val.matchAll(PATH_RE)) {
         const r = info(m[0]); if (!r) continue;
-        hit = true; frag.append(val.slice(last, m.index), mk(m[0], r, 'span')); last = m.index + m[0].length;
+        hit = true; addThumb(s.node.parentElement, r); frag.append(val.slice(last, m.index), mk(m[0], r, 'span')); last = m.index + m[0].length;
       }
       if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
     }

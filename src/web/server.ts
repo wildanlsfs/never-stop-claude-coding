@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
-import { listDir, mimeFor, resolveInside } from './files.js';
+import { listDir, mimeFor, resolveImage, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
@@ -527,16 +527,19 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
 
   // Which of these path-looking strings from a chat message really exist inside a workspace? (~ and relative paths allowed)
+  const TMP_DIRS = ['/tmp', '/private/tmp', os.tmpdir(), '/private/var/folders'];
+  const imageOutside = (p: string) => resolveImage(p, os.homedir(), TMP_DIRS);
   api.post('/resolve', (req, res) => {
     const cwd = String(req.body?.cwd ?? '');
     const list: unknown[] = Array.isArray(req.body?.paths) ? req.body.paths.slice(0, 60) : [];
-    const out: Record<string, { abs: string; dir: boolean } | null> = {};
+    const out: Record<string, { abs: string; dir: boolean; img?: boolean } | null> = {};
     for (const p of list) {
       if (typeof p !== 'string' || p.length > 400) continue;
       const full = p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : path.resolve(cwd, p);
       const abs = resolveInside(full, roots());
       try {
-        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory() } : null;
+        const img = abs ? null : imageOutside(full);
+        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory(), img: /\.(png|jpe?g|gif|webp)$/i.test(abs) } : img ? { abs: img, dir: false, img: true } : null;
       } catch {
         out[p] = null;
       }
@@ -581,7 +584,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
   };
   api.get('/file', (req, res) => {
-    const f = resolveInside(String(req.query.path ?? ''), roots());
+    const reqPath = String(req.query.path ?? '');
+    const f = resolveInside(reqPath, roots()) || imageOutside(reqPath);
     if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
     // ?download=1: berkas apa pun (apk, zip, dll.), tanpa batas ukuran, selalu sebagai unduhan
     if (req.query.download) return sendFile(req, res, f, 'application/octet-stream', true);
