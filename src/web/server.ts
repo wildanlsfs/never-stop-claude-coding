@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
-import { listDir, mimeFor, resolveInside } from './files.js';
+import { listDir, mimeFor, resolveImage, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { HistoryIndex } from './search.js';
@@ -527,16 +527,19 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
 
   // Which of these path-looking strings from a chat message really exist inside a workspace? (~ and relative paths allowed)
+  const TMP_DIRS = ['/tmp', '/private/tmp', os.tmpdir(), '/private/var/folders'];
+  const imageOutside = (p: string) => resolveImage(p, os.homedir(), TMP_DIRS);
   api.post('/resolve', (req, res) => {
     const cwd = String(req.body?.cwd ?? '');
     const list: unknown[] = Array.isArray(req.body?.paths) ? req.body.paths.slice(0, 60) : [];
-    const out: Record<string, { abs: string; dir: boolean } | null> = {};
+    const out: Record<string, { abs: string; dir: boolean; img?: boolean } | null> = {};
     for (const p of list) {
       if (typeof p !== 'string' || p.length > 400) continue;
       const full = p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : path.resolve(cwd, p);
       const abs = resolveInside(full, roots());
       try {
-        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory() } : null;
+        const img = abs ? null : imageOutside(full);
+        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory(), img: /\.(png|jpe?g|gif|webp)$/i.test(abs) } : img ? { abs: img, dir: false, img: true } : null;
       } catch {
         out[p] = null;
       }
@@ -552,33 +555,43 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       res.status(400).json({ error: e.message });
     }
   });
-  api.get('/file', (req, res) => {
-    const f = resolveInside(String(req.query.path ?? ''), roots());
-    if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
-    const mime = mimeFor(f);
-    if (mime) {
-      res.setHeader('Content-Type', mime);
-      res.setHeader('Accept-Ranges', 'bytes');
-      const size = fs.statSync(f).size;
-      // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
-      const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
-      if (m && (m[1] || m[2])) {
-        let start = m[1] ? Number(m[1]) : size - Number(m[2]);
-        let end = m[1] && m[2] ? Number(m[2]) : size - 1;
-        start = Math.max(0, start);
-        end = Math.min(end, size - 1);
-        if (start > end || start >= size) {
-          res.setHeader('Content-Range', `bytes */${size}`);
-          return res.status(416).end();
-        }
-        res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
-        res.setHeader('Content-Length', end - start + 1);
-        return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
-      }
-      res.setHeader('Content-Length', size);
-      return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
+  /** Alirkan berkas dari disk (mendukung Range, agar video bisa digeser dan unduhan besar bisa dilanjutkan). */
+  const sendFile = (req: Request, res: Response, f: string, type: string, attachment: boolean) => {
+    const size = fs.statSync(f).size;
+    res.setHeader('Content-Type', type);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (attachment) {
+      const nm = path.basename(f);
+      res.setHeader('Content-Disposition', `attachment; filename="${nm.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(nm)}`);
     }
-    if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar' });
+    // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+      let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+      start = Math.max(0, start);
+      end = Math.min(end, size - 1);
+      if (start > end || start >= size) {
+        res.setHeader('Content-Range', `bytes */${size}`);
+        return res.status(416).end();
+      }
+      res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+      res.setHeader('Content-Length', end - start + 1);
+      return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
+    }
+    res.setHeader('Content-Length', size);
+    return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
+  };
+  api.get('/file', (req, res) => {
+    const reqPath = String(req.query.path ?? '');
+    const f = resolveInside(reqPath, roots()) || imageOutside(reqPath);
+    if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
+    // ?download=1: berkas apa pun (apk, zip, dll.), tanpa batas ukuran, selalu sebagai unduhan
+    if (req.query.download) return sendFile(req, res, f, 'application/octet-stream', true);
+    const mime = mimeFor(f);
+    if (mime) return sendFile(req, res, f, mime, false);
+    if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar untuk dibuka sebagai teks. Gunakan tombol Unduh.' });
     res.type('text/plain').send(fs.readFileSync(f, 'utf8'));
   });
   api.put('/file', (req, res) => {
