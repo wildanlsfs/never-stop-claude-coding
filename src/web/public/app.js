@@ -1120,8 +1120,19 @@ function textTab(id) {
 const VIDEO_RE = /\.(mp4|m4v|mov|webm)$/i, AUDIO_RE = /\.(mp3|m4a|wav|ogg)$/i;
 const fileIcon = (n) => /\.(png|jpe?g|gif|webp|svg)$/i.test(n) ? '🖼' : /\.pdf$/i.test(n) ? '📄' : VIDEO_RE.test(n) ? '🎬' : AUDIO_RE.test(n) ? '🎵' : '·';
 const fileUrl = (p) => '/api/file?path=' + encodeURIComponent(p);
+// Berkas biner yang tidak bisa dibuka sebagai teks: tawarkan unduhan (tanpa batas ukuran).
+const BIN_RE = /\.(apk|aab|ipa|zip|rar|7z|tar|gz|tgz|bz2|xz|dmg|pkg|exe|msi|deb|rpm|jar|war|so|dylib|bin|iso|img|db|sqlite3?|woff2?|ttf|otf|docx?|xlsx?|pptx?|keystore|jks)$/i;
+const dlUrl = (p) => fileUrl(p) + '&download=1';
+const sizeLabel = (n) => (n > 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+function downloadTab(p, name, note) {
+  openTab('f:' + p, '⬇ ' + name, (pane) => {
+    pane.innerHTML = `<div class="bar"><div class="grow">${esc(name)}</div></div><div class="msg dlbox"><div class="dlico">📦</div><div class="dlname">${esc(name)}</div><div class="dlnote">${esc(note || 'Berkas ini tidak bisa dipratinjau.')}</div><a class="primary dlbtn" href="${dlUrl(p)}" download="${esc(name)}">⬇ Unduh</a><small class="dlsize"></small></div>`;
+    fetch(dlUrl(p), { method: 'HEAD' }).then((r) => { const n = +r.headers.get('content-length'); if (n) $('.dlsize', pane).textContent = sizeLabel(n); }).catch(() => {});
+  });
+}
 function openFile(p) {
   const name = base(p);
+  if (BIN_RE.test(p)) return downloadTab(p, name);
   if (/\.(png|jpe?g|gif|webp|svg)$/i.test(p)) return imageTab(p, name);
   if (/\.pdf$/i.test(p)) return pdfTab(p, name);
   if (VIDEO_RE.test(p) || AUDIO_RE.test(p)) return mediaTab(p, name, VIDEO_RE.test(p));
@@ -1202,7 +1213,7 @@ function editorTab(p, name) {
     require.config({ paths: { vs: '/vendor/monaco/vs' } });
     require(['vs/editor/editor.main'], async () => {
       const r = await api('/file?path=' + encodeURIComponent(p));
-      if (!r.ok) { host.innerHTML = `<div class="msg">${esc((await r.json()).error || 'gagal')}</div>`; return; }
+      if (!r.ok) { const er = (await r.json().catch(() => ({}))).error || 'gagal'; if (r.status === 413) { closeTab('f:' + p); return downloadTab(p, name, er); } host.innerHTML = `<div class="msg">${esc(er)}</div>`; return; }
       saved = await r.text(); host.innerHTML = '';
       editor = monaco.editor.create(host, { value: saved, theme: isLightTheme() ? 'vs' : 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);

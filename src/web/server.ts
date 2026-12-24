@@ -552,33 +552,42 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       res.status(400).json({ error: e.message });
     }
   });
+  /** Alirkan berkas dari disk (mendukung Range, agar video bisa digeser dan unduhan besar bisa dilanjutkan). */
+  const sendFile = (req: Request, res: Response, f: string, type: string, attachment: boolean) => {
+    const size = fs.statSync(f).size;
+    res.setHeader('Content-Type', type);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (attachment) {
+      const nm = path.basename(f);
+      res.setHeader('Content-Disposition', `attachment; filename="${nm.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(nm)}`);
+    }
+    // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+      let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+      start = Math.max(0, start);
+      end = Math.min(end, size - 1);
+      if (start > end || start >= size) {
+        res.setHeader('Content-Range', `bytes */${size}`);
+        return res.status(416).end();
+      }
+      res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+      res.setHeader('Content-Length', end - start + 1);
+      return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
+    }
+    res.setHeader('Content-Length', size);
+    return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
+  };
   api.get('/file', (req, res) => {
     const f = resolveInside(String(req.query.path ?? ''), roots());
     if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
+    // ?download=1: berkas apa pun (apk, zip, dll.), tanpa batas ukuran, selalu sebagai unduhan
+    if (req.query.download) return sendFile(req, res, f, 'application/octet-stream', true);
     const mime = mimeFor(f);
-    if (mime) {
-      res.setHeader('Content-Type', mime);
-      res.setHeader('Accept-Ranges', 'bytes');
-      const size = fs.statSync(f).size;
-      // Browsers (iOS Safari especially) only play and seek video/audio through Range requests.
-      const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
-      if (m && (m[1] || m[2])) {
-        let start = m[1] ? Number(m[1]) : size - Number(m[2]);
-        let end = m[1] && m[2] ? Number(m[2]) : size - 1;
-        start = Math.max(0, start);
-        end = Math.min(end, size - 1);
-        if (start > end || start >= size) {
-          res.setHeader('Content-Range', `bytes */${size}`);
-          return res.status(416).end();
-        }
-        res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
-        res.setHeader('Content-Length', end - start + 1);
-        return fs.createReadStream(f, { start, end }).on('error', () => res.destroy()).pipe(res);
-      }
-      res.setHeader('Content-Length', size);
-      return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
-    }
-    if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar' });
+    if (mime) return sendFile(req, res, f, mime, false);
+    if (fs.statSync(f).size > 2 * 1024 * 1024) return res.status(413).json({ error: 'file terlalu besar untuk dibuka sebagai teks. Gunakan tombol Unduh.' });
     res.type('text/plain').send(fs.readFileSync(f, 'utf8'));
   });
   api.put('/file', (req, res) => {
