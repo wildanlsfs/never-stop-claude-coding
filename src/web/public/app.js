@@ -339,7 +339,7 @@ async function maybeNotify(s) {
 
 // Membaca dialog Claude Code dari isi layar terminal -> struktur {title, body, detail, opts, kind}.
 // Dipakai chat dan kartu "Perlu jawaban" di Beranda, jadi keduanya selalu sama.
-const RULE = /^[\s─━═\-_│┃╭╮╰╯┌┐└┘]+$/;
+const RULE = /^[\s─━═\-_│┃╭╮╰╯┌┐└┘▔▁▂▕▏]+$/;
 function readDialog(t) {
   const lines = t.split('\n').slice(-40).map((l) => l.replace(/\s+$/, ''));
   const trust = /Is this a project you created or one you trust|Yes, I trust this folder/i.test(t);
@@ -358,7 +358,14 @@ function readDialog(t) {
   const NUM = /^\s*[❯>]?\s*\d+[.)]\s+\S/;
   const run = cur < 0 ? [] : lines.slice(a, b + 1);
   const numbered = run.filter((l) => NUM.test(l));
-  const opts = (numbered.length >= 2 ? numbered : run).map(label).filter(Boolean).map((o) => ({ label: o, rank: good(o) ? 0 : bad(o) ? 2 : 1 }));
+  // "Nama   penjelasan" (kolom dipisah ≥2 spasi, mis. menu model): nama jadi tombol, penjelasan jadi teks kecil
+  const scrolls = run.some((l) => /[↑↓]\s*\d+ more/.test(l)) || /^\s*[↑↓]\s*\d+ more/m.test(lines.slice(Math.max(0, cur - 8), cur + 9).join('\n'));
+  const opts = (numbered.length >= 2 || (scrolls && numbered.length) ? numbered : run).map(label).filter(Boolean).map((o) => {
+    const [name, ...rest] = o.split(/\s{2,}/);
+    const cur = /[✔✓]\s*$/.test(name);
+    const lb = name.replace(/\s*[✔✓]\s*$/, '').trim();
+    return { label: lb, desc: rest.join(' ').trim(), cur, rank: good(lb) ? 0 : bad(lb) ? 2 : 1 };
+  });
   // pertanyaan = baris tak kosong tepat di atas pilihan; detail = baris di atasnya sampai batas kotak
   if (numbered.length >= 2) { const f = lines.findIndex((l, k) => k >= a && NUM.test(l)); if (f > a) a = f; }
   let q = a - 1; while (cur >= 0 && q >= 0 && (!lines[q].trim() || RULE.test(lines[q]))) q--;
@@ -382,21 +389,35 @@ function readDialog(t) {
     kind = 'mcp'; title = 'MCP server baru ditemukan';
     body = 'Server MCP bisa menjalankan kode di Mac Anda. Izinkan hanya bila Anda mengenal proyek ini.';
     detail = (lines.find((l) => /MCP server/i.test(l) && !/Continue without|Use this/i.test(l)) || '').trim();
+  } else if (opts.length >= 2 && !/[?:]$/.test(title) && det.length && det[0].trim().length <= 40) {
+    // "Select model" + baris penjelasan di bawahnya
+    detail = [...det.slice(1), title].map((l) => l.trim()).filter((l) => l && !RULE.test(l)).join('\n');
+    title = det[0].trim();
+  } else if (opts.length >= 2 && title && title.length <= 60 && !RULE.test(title)) {
+    // judul pendek tanpa tanda tanya (mis. "Select model") tetap dipakai apa adanya
+    detail = detail.split('\n').filter((l) => l.trim() && !RULE.test(l) && l.trim() !== title).join('\n');
   } else if (!title || title.length > 140 || !/[?:]$/.test(title)) {
     // bukan pertanyaan yang jelas: tampilkan beberapa baris terakhir apa adanya
     detail = detail || lines.filter((l) => l.trim() && !RULE.test(l)).slice(-6).join('\n');
     title = 'Claude butuh jawaban Anda';
   }
   if (/proceed|allow|permission/i.test(title) && kind === 'ask') kind = 'perm';
-  return { kind, title, body, detail, opts };
+  const esc_ = cur >= 0 && /esc to (cancel|exit|go back)/i.test(lines.slice(b + 1).join('\n'));
+  // daftar terpotong (layar terminal pendek): sediakan tombol gulung
+  const near = lines.slice(Math.max(0, cur - 8), cur + 9).join('\n');
+  const up = cur >= 0 && /^\s*↑\s*\d+ more/m.test(near), down = cur >= 0 && /^\s*↓\s*\d+ more/m.test(near);
+  if (cur >= 0 && opts.length && /^\s*(Select model|⌕ Search models.*)\s*$/m.test(t)) { title = 'Select model'; detail = up || down ? 'Daftarnya terpotong. Pakai ▲ ▼ untuk melihat model lain.' : ''; }
+  return { kind, title, body, detail, opts, cancel: esc_, up, down };
 }
-const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label).join('|');
+const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label + (o.cur ? '*' : '')).join('|') + !!d.up + !!d.down;
 function dialogHtml(d) {
   const sorted = [...d.opts].sort((x, y) => x.rank - y.rank); // yang aman/ya di atas, penolakan di bawah
-  const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}</button>`;
-  const opts = sorted.length >= 2 ? sorted.map(btn).join('')
+  const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}${o.cur ? ' <i class="cur">dipakai</i>' : ''}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</button>`;
+  const list = sorted.length >= 2 || d.up || d.down;
+  const nav = (k, t) => `<button class="cancel" data-k="${k}">${t}</button>`;
+  const opts = list ? (d.up ? nav('Up', '▲ sebelumnya') : '') + sorted.map(btn).join('') + (d.down ? nav('Down', '▼ berikutnya') : '')
     : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
-  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}</div></div>`;
+  return `<div class="dlg k-${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${list ? '' : ' dfb'}">${opts}${d.cancel && list ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
 }
 const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
 async function refreshDialogs() {

@@ -32,6 +32,11 @@ function tmux(args: string[]): string {
   return execFileSync('tmux', ['-u', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+/** A numbered menu with the ❯ cursor on ANY row (e.g. /model starts on the current model) plus its key hint. */
+export function isMenuScreen(tail: string): boolean {
+  return /^\s*❯\s+\d+[.)]\s+\S/m.test(tail) && /esc to (cancel|exit|go back)|enter to (confirm|save|select|submit)/i.test(tail);
+}
+
 /** Heuristic: look at the last visible lines of the pane to guess what Claude Code is doing. */
 /** Claude Code's first-run dialogs ("trust this folder?", "new MCP server found"): their default is NOT "yes". */
 const TRUST_RE = /Is this a project you created or one you trust|Yes, I trust this folder|New MCP server[s]? found in this project|Use this (and all future )?MCP server|Continue without using this MCP server/i;
@@ -51,7 +56,7 @@ function paneStatus(id: string): PaneStatus {
       .slice(-14)
       .join('\n');
     if (/esc to interrupt/i.test(tail)) return 'working';
-    if (TRUST_RE.test(tail)) return 'waiting';
+    if (TRUST_RE.test(tail) || isMenuScreen(tail)) return 'waiting';
     if (/Do you want to|\(y\/n\)|\[Y\/n\]|❯ 1\. |Allow .*\?/i.test(tail)) return 'waiting';
   } catch {
     // pane gone
@@ -476,7 +481,9 @@ export function chooseOption(id: string, label: string): boolean {
   const idx = Array.from({ length: b - a + 1 }, (_, k) => a + k);
   const pick = idx.filter((k) => NUM.test(lines[k])).length >= 2 ? idx.filter((k) => NUM.test(lines[k])) : idx;
   const items = pick.map((k) => opt(lines[k]));
-  const want = items.findIndex((t) => t.toLowerCase().includes(label.toLowerCase()));
+  const lc = label.toLowerCase();
+  let want = items.findIndex((t) => t.toLowerCase().startsWith(lc));
+  if (want < 0) want = items.findIndex((t) => t.toLowerCase().includes(lc));
   if (want < 0) return false;
   const delta = want - Math.max(0, pick.indexOf(start));
   const keys = Array(Math.abs(delta)).fill(delta > 0 ? 'Down' : 'Up');
