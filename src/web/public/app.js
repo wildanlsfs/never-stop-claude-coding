@@ -359,7 +359,8 @@ function readDialog(t) {
   const run = cur < 0 ? [] : lines.slice(a, b + 1);
   const numbered = run.filter((l) => NUM.test(l));
   // "Nama   penjelasan" (kolom dipisah ≥2 spasi, mis. menu model): nama jadi tombol, penjelasan jadi teks kecil
-  const opts = (numbered.length >= 2 ? numbered : run).map(label).filter(Boolean).map((o) => {
+  const scrolls = run.some((l) => /[↑↓]\s*\d+ more/.test(l)) || /^\s*[↑↓]\s*\d+ more/m.test(lines.slice(Math.max(0, cur - 8), cur + 9).join('\n'));
+  const opts = (numbered.length >= 2 || (scrolls && numbered.length) ? numbered : run).map(label).filter(Boolean).map((o) => {
     const [name, ...rest] = o.split(/\s{2,}/);
     const cur = /[✔✓]\s*$/.test(name);
     const lb = name.replace(/\s*[✔✓]\s*$/, '').trim();
@@ -402,15 +403,21 @@ function readDialog(t) {
   }
   if (/proceed|allow|permission/i.test(title) && kind === 'ask') kind = 'perm';
   const esc_ = cur >= 0 && /esc to (cancel|exit|go back)/i.test(lines.slice(b + 1).join('\n'));
-  return { kind, title, body, detail, opts, cancel: esc_ };
+  // daftar terpotong (layar terminal pendek): sediakan tombol gulung
+  const near = lines.slice(Math.max(0, cur - 8), cur + 9).join('\n');
+  const up = cur >= 0 && /^\s*↑\s*\d+ more/m.test(near), down = cur >= 0 && /^\s*↓\s*\d+ more/m.test(near);
+  if (cur >= 0 && opts.length && /^\s*Select model\s*$/m.test(t)) { title = 'Select model'; detail = up || down ? 'Daftarnya terpotong. Pakai ▲ ▼ untuk melihat model lain.' : ''; }
+  return { kind, title, body, detail, opts, cancel: esc_, up, down };
 }
-const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label + (o.cur ? '*' : '')).join('|');
+const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label + (o.cur ? '*' : '')).join('|') + !!d.up + !!d.down;
 function dialogHtml(d) {
   const sorted = [...d.opts].sort((x, y) => x.rank - y.rank); // yang aman/ya di atas, penolakan di bawah
   const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}${o.cur ? ' <i class="cur">dipakai</i>' : ''}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</button>`;
-  const opts = sorted.length >= 2 ? sorted.map(btn).join('')
+  const list = sorted.length >= 2 || d.up || d.down;
+  const nav = (k, t) => `<button class="cancel" data-k="${k}">${t}</button>`;
+  const opts = list ? (d.up ? nav('Up', '▲ sebelumnya') : '') + sorted.map(btn).join('') + (d.down ? nav('Down', '▼ berikutnya') : '')
     : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
-  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}${d.cancel && sorted.length >= 2 ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
+  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${list ? '' : ' dfb'}">${opts}${d.cancel && list ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
 }
 const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
 async function refreshDialogs() {
