@@ -417,7 +417,7 @@ function dialogHtml(d) {
   const nav = (k, t) => `<button class="cancel" data-k="${k}">${t}</button>`;
   const opts = list ? (d.up ? nav('Up', '▲ sebelumnya') : '') + sorted.map(btn).join('') + (d.down ? nav('Down', '▼ berikutnya') : '')
     : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
-  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${list ? '' : ' dfb'}">${opts}${d.cancel && list ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
+  return `<div class="dlg k-${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${list ? '' : ' dfb'}">${opts}${d.cancel && list ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
 }
 const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
 async function refreshDialogs() {

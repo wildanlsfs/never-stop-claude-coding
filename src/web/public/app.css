@@ -141,7 +141,7 @@ h4{margin:16px 2px 6px;font-size:11px;letter-spacing:.08em;text-transform:upperc
 .bubble.user{align-self:flex-end;background:var(--acc-bg);color:var(--on-acc);border-bottom-right-radius:4px}
 .bubble.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
 .bubble a{color:var(--link)}
-.bubble .code:not(.cblock .code),.res pre,.ask pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow:auto;font:12.5px/1.4 ui-monospace,Menlo,monospace;white-space:pre;margin:6px 0;max-height:320px}
+.bubble .code:not(.cblock .code),.res pre,.ask pre,.dlg pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow:auto;font:12.5px/1.4 ui-monospace,Menlo,monospace;white-space:pre;margin:6px 0;max-height:320px}
 .bubble code{font-size:.92em}
 .tool{align-self:flex-start;display:flex;flex-direction:column;gap:1px;max-width:92%;padding:5px 10px;border-left:3px solid var(--line);color:var(--dim);font-size:13px}
 .tool small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Menlo,monospace;font-size:12px;opacity:.8}
