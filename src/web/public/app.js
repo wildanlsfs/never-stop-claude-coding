@@ -406,7 +406,7 @@ function readDialog(t) {
   // daftar terpotong (layar terminal pendek): sediakan tombol gulung
   const near = lines.slice(Math.max(0, cur - 8), cur + 9).join('\n');
   const up = cur >= 0 && /^\s*↑\s*\d+ more/m.test(near), down = cur >= 0 && /^\s*↓\s*\d+ more/m.test(near);
-  if (cur >= 0 && opts.length && /^\s*Select model\s*$/m.test(t)) { title = 'Select model'; detail = up || down ? 'Daftarnya terpotong. Pakai ▲ ▼ untuk melihat model lain.' : ''; }
+  if (cur >= 0 && opts.length && /^\s*(Select model|⌕ Search models.*)\s*$/m.test(t)) { title = 'Select model'; detail = up || down ? 'Daftarnya terpotong. Pakai ▲ ▼ untuk melihat model lain.' : ''; }
   return { kind, title, body, detail, opts, cancel: esc_, up, down };
 }
 const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label + (o.cur ? '*' : '')).join('|') + !!d.up + !!d.down;
