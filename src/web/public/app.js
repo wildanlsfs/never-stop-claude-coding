@@ -388,6 +388,10 @@ function readDialog(t) {
     kind = 'mcp'; title = 'MCP server baru ditemukan';
     body = 'Server MCP bisa menjalankan kode di Mac Anda. Izinkan hanya bila Anda mengenal proyek ini.';
     detail = (lines.find((l) => /MCP server/i.test(l) && !/Continue without|Use this/i.test(l)) || '').trim();
+  } else if (opts.length >= 2 && !/[?:]$/.test(title) && det.length && det[0].trim().length <= 40) {
+    // "Select model" + baris penjelasan di bawahnya
+    detail = [...det.slice(1), title].map((l) => l.trim()).filter((l) => l && !RULE.test(l)).join('\n');
+    title = det[0].trim();
   } else if (opts.length >= 2 && title && title.length <= 60 && !RULE.test(title)) {
     // judul pendek tanpa tanda tanya (mis. "Select model") tetap dipakai apa adanya
     detail = detail.split('\n').filter((l) => l.trim() && !RULE.test(l) && l.trim() !== title).join('\n');
