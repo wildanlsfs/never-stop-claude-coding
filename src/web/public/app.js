@@ -397,7 +397,8 @@ function readDialog(t) {
     title = 'Claude butuh jawaban Anda';
   }
   if (/proceed|allow|permission/i.test(title) && kind === 'ask') kind = 'perm';
-  return { kind, title, body, detail, opts };
+  const esc_ = cur >= 0 && /esc to (cancel|exit|go back)/i.test(lines.slice(b + 1).join('\n'));
+  return { kind, title, body, detail, opts, cancel: esc_ };
 }
 const dkey = (d) => d.kind + d.title + d.detail + d.opts.map((o) => o.label + (o.cur ? '*' : '')).join('|');
 function dialogHtml(d) {
@@ -405,7 +406,7 @@ function dialogHtml(d) {
   const btn = (o) => `<button data-choose="${esc(o.label)}" title="${esc(o.label)}" class="${o.rank === 0 ? 'primary' : o.rank === 2 ? 'danger' : ''}">${esc(o.label.length > 90 ? o.label.slice(0, 88) + '…' : o.label)}${o.cur ? ' <i class="cur">dipakai</i>' : ''}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</button>`;
   const opts = sorted.length >= 2 ? sorted.map(btn).join('')
     : '<button class="primary" data-k="1">1 · Ya</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="Enter">Enter</button><button data-k="Escape" class="danger">Esc</button>';
-  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}</div></div>`;
+  return `<div class="dlg ${d.kind}"><div class="dt"><span class="dot waiting"></span>${esc(d.title)}</div>${d.body ? `<p class="db">${esc(d.body)}</p>` : ''}${d.detail ? `<pre class="dd">${esc(d.detail)}</pre>` : ''}<div class="dopts${sorted.length >= 2 ? '' : ' dfb'}">${opts}${d.cancel && sorted.length >= 2 ? '<button class="cancel" data-k="Escape">Batal (Esc)</button>' : ''}</div></div>`;
 }
 const dlgs = new Map(); // id -> dialog yang sedang menunggu (untuk kartu di Beranda)
 async function refreshDialogs() {
