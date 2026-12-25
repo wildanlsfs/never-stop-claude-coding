@@ -375,6 +375,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     if (!h) return;
     for (const s of listLive()) {
       if (s.status !== 'idle' || Date.now() - s.activity < h * 3_600_000) continue;
+      if (state.saved.some((r) => r.pinned && matchLive([s], r))) continue; // sesi berbintang tidak ikut dijeda otomatis
       try {
         if (sleepSession(s)) console.log(`[auto-sleep] sesi ${s.id} (${s.cwd}) dijeda setelah ${h} jam menganggur`);
       } catch {

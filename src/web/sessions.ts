@@ -476,7 +476,9 @@ export function chooseOption(id: string, label: string): boolean {
   const idx = Array.from({ length: b - a + 1 }, (_, k) => a + k);
   const pick = idx.filter((k) => NUM.test(lines[k])).length >= 2 ? idx.filter((k) => NUM.test(lines[k])) : idx;
   const items = pick.map((k) => opt(lines[k]));
-  const want = items.findIndex((t) => t.toLowerCase().includes(label.toLowerCase()));
+  const lc = label.toLowerCase();
+  let want = items.findIndex((t) => t.toLowerCase().startsWith(lc));
+  if (want < 0) want = items.findIndex((t) => t.toLowerCase().includes(lc));
   if (want < 0) return false;
   const delta = want - Math.max(0, pick.indexOf(start));
   const keys = Array(Math.abs(delta)).fill(delta > 0 ? 'Down' : 'Up');
