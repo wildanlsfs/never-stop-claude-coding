@@ -6,6 +6,8 @@ export interface ClaudeAccount {
   name: string;
   token: string;
   addedAt: string;
+  /** Former names: sessions pinned to an old name keep following the account after a rename. */
+  aliases?: string[];
   cooldownUntil?: number;
   /** Switched off by the user: never selected, never rotated to, until re-enabled. */
   disabled?: boolean;
@@ -85,6 +87,21 @@ export class AccountManager {
     return store;
   }
 
+  public static renameAccount(name: string, newName: string): AccountsStore {
+    const clean = newName.trim();
+    if (!clean) throw new Error('Account name cannot be empty.');
+    const store = this.loadStore();
+    const target = store.accounts.find((a) => a.name === name);
+    if (!target) throw new Error(`Account "${name}" not found.`);
+    if (clean === name) return store;
+    if (store.accounts.some((a) => a.name === clean)) throw new Error(`Account "${clean}" already exists.`);
+    target.aliases = [...new Set([...(target.aliases ?? []), name])].filter((n) => n !== clean);
+    target.name = clean;
+    if (store.activeAccount === name) store.activeAccount = clean;
+    this.saveStore(store);
+    return store;
+  }
+
   /** True when accounts exist but every one is switched off (Claude must not be used at all). */
   public static allDisabled(): boolean {
     const { accounts } = this.loadStore();
@@ -138,7 +155,8 @@ export class AccountManager {
   /** The account a session should use: its own pick if still available, otherwise the global default. */
   public static resolveForSession(sessionAccount?: string, now = Date.now()): ClaudeAccount | undefined {
     if (sessionAccount) {
-      const pinned = this.loadStore().accounts.find((a) => a.name === sessionAccount);
+      const { accounts } = this.loadStore();
+      const pinned = accounts.find((a) => a.name === sessionAccount) ?? accounts.find((a) => a.aliases?.includes(sessionAccount));
       if (pinned && !pinned.disabled && (!pinned.cooldownUntil || pinned.cooldownUntil <= now)) return pinned;
     }
     return this.getActiveAccount(now);
