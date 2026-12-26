@@ -15,6 +15,8 @@ import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../conf
 import { listDir, mimeFor, resolveImage, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
+import { cancelLogin, finishLogin, startLogin } from './login.js';
+import { transcribe } from './voice.js';
 import { HistoryIndex } from './search.js';
 import { loadState, saveState } from './store.js';
 
@@ -264,6 +266,40 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       res.status(404).json({ error: e.message });
     }
   });
+  api.post('/settings/accounts/:name/rename', (req, res) => {
+    const to = req.body?.to;
+    if (typeof to !== 'string' || !NAME_OK.test(to.trim())) return res.status(400).json({ error: 'Nama hanya boleh huruf, angka, spasi, titik, dan strip (maks 40)' });
+    try {
+      AccountManager.renameAccount(req.params.name, to);
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  const hasAccount = (name: string) => AccountManager.loadStore().accounts.some((a) => a.name === name);
+  api.post('/settings/accounts/:name/login/start', async (req, res) => {
+    if (!hasAccount(req.params.name)) return res.status(404).json({ error: 'akun tidak ada' });
+    try {
+      res.json({ url: await startLogin() });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+  api.post('/settings/accounts/:name/login/finish', async (req, res) => {
+    const code = String(req.body?.code ?? '').trim();
+    if (!/^[\w#.~-]{10,600}$/.test(code)) return res.status(400).json({ error: 'Kode tidak valid' });
+    if (!hasAccount(req.params.name)) return res.status(404).json({ error: 'akun tidak ada' });
+    try {
+      AccountManager.addAccount(req.params.name, await finishLogin(code));
+      res.json(settingsView());
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  api.delete('/settings/login', (_req, res) => {
+    cancelLogin();
+    res.json({ ok: true });
+  });
   api.delete('/settings/accounts/:name', (req, res) => {
     AccountManager.removeAccount(req.params.name);
     res.json(settingsView());
@@ -443,6 +479,16 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       res.json(saveUpload(req.params.id, name, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)));
     } catch (e: any) {
       res.status(400).json({ error: e.message });
+    }
+  });
+  api.post('/transcribe', express.raw({ type: () => true, limit: '15mb' }), async (req, res) => {
+    const lang = req.query.lang === 'en' ? 'en' : req.query.lang === 'auto' ? 'auto' : 'id';
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'rekaman kosong' });
+    try {
+      res.json({ text: await transcribe(req.body, lang) });
+    } catch (e: any) {
+      console.error('[voice]', e.message);
+      res.status(500).json({ error: /belum terpasang/.test(e.message) ? e.message : 'Suara gagal diproses' });
     }
   });
   api.post('/sessions/:id/input', async (req, res) => {

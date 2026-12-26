@@ -724,7 +724,8 @@ function buildChat(id, pane, getStatus, send) {
     <button class="jump" hidden>⬇ <span></span></button>
     <div class="ask" hidden></div>
     <div class="tray" hidden></div>
-    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan… ketik / untuk perintah" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
+    <div class="vstat" hidden></div>
+    <div class="composer"><label class="clip" aria-label="Lampirkan berkas" title="Lampirkan gambar / berkas">📎<input type="file" multiple></label><textarea rows="1" placeholder="Pesan… ketik / untuk perintah" enterkeyhint="send" autocapitalize="sentences"></textarea><button class="mic" data-mic="1" aria-label="Bicara" title="Dengar terus: bicara, lalu ucapkan kirim atau hapus">🎤</button><button class="primary" data-send="1" aria-label="Kirim">➤</button></div>
     <div class="drop" hidden>Lepaskan untuk melampirkan</div>
     <div class="quick" hidden><button data-q="Escape" data-key="work">⏹ Esc / Stop</button><button data-q="C-c" data-key="work">^C</button><button data-q="BTab" data-key="slash">⇧Tab mode</button><button data-q="/clear" data-cmd="/clear">/clear</button><button data-q="/compact" data-cmd="/compact">/compact</button><button data-t="/proxy-account" data-cmd="/proxy-account">👤 /proxy-account</button><button data-t="/proxy-model" data-cmd="/proxy-model">🔀 /proxy-model</button><button data-t="/proxy-force" data-cmd="/proxy-force">🚨 /proxy-force</button></div>`;
   const feed = $('.feed', box), ta = $('textarea', box), ask = $('.ask', box);
@@ -953,8 +954,82 @@ function buildChat(id, pane, getStatus, send) {
   box._syncQuick = syncQuick; syncQuick();
   ta.addEventListener('input', () => { grow(); syncQuick(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); $('[data-send]', box).click(); } });
+  // ---- suara jadi teks (whisper.cpp di Mac): dengar terus, potong tiap jeda bicara ----
+  const micBtn = $('.mic', box), vstat = $('.vstat', box);
+  let mic = null, pending = 0, chain = Promise.resolve();
+  const micUI = () => {
+    micBtn.classList.toggle('rec', Boolean(mic)); micBtn.textContent = mic ? '⏹' : '🎤'; vstat.hidden = !mic && !pending;
+    vstat.textContent = (mic ? (mic.talking ? '🔴 Mendengar Anda…' : '🎙 Siap. Ucapkan “kirim” atau “hapus” setelah jeda') : 'Mikrofon mati') + (pending ? ' · menulis…' : '');
+  };
+  // termasuk salah dengar yang umum ("kiraim sen"); boleh diucapkan dua kali ("kirim send")
+  const SEND_RE = /^((kirim|kirin|kiraim|kirem|kerim|kerem|kirimkan|send|sen|sent)( |$)){1,2}((pesan|sekarang)$)?$/;
+  const CLEAR_RE = /^((hapus|happus|apus|clear|klir|klear)( |$)){1,2}(semua$)?$/;
+  async function heard(text) {
+    const cmd = text.toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+    // hanya perintah bila SELURUH ucapan cuma kata itu, jadi "kirim email ke tim" tetap jadi teks
+    if (SEND_RE.test(cmd)) { if (ta.value.trim() || atts.length) await sendNow(); else toast('Belum ada teks untuk dikirim'); return; }
+    if (CLEAR_RE.test(cmd)) { ta.value = ''; grow(); syncQuick(); toast('Teks dikosongkan'); return; }
+    // tebakan khas Whisper saat yang terdengar hanya derau
+    if (!cmd || /^(terima kasih( sudah menonton)?|thank you( for watching)?|you)$/.test(cmd)) return;
+    ta.value = (ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value) + text + ' ';
+    grow(); syncQuick(); ta.scrollTop = ta.scrollHeight;
+  }
+  function segment(blob) {
+    pending++; micUI();
+    const req = fetch(`/api/transcribe?lang=${store.get('voiceLang', 'id')}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+    // hasil dipakai berurutan sesuai urutan bicara
+    chain = chain.then(async () => {
+      try {
+        const r = await req;
+        if (r.status === 401) { showLogin(); throw new Error('Sesi login habis, masuk lagi'); }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || 'server ' + r.status);
+        if (!closed) await heard(j.text || '');
+      } catch (e) { toast('Suara gagal: ' + e.message, true); stopMic(); }
+      pending--; micUI();
+    });
+  }
+  function stopMic() {
+    if (!mic) return;
+    const m = mic; mic = null;
+    clearInterval(m.tick); m.cut(m.voiced > 200); m.stream.getTracks().forEach((t) => t.stop()); m.ac.close(); m.lock?.release().catch(() => {});
+    micUI();
+  }
+  async function startMic() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Mikrofon hanya bisa dipakai lewat alamat https atau localhost', true);
+    const ac = new AudioContext(); // harus dibuat saat ketukan, sebelum await
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { ac.close(); return toast('Izin mikrofon ditolak. Aktifkan di pengaturan browser.', true); }
+    await ac.resume();
+    const an = ac.createAnalyser(); an.fftSize = 2048; ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const m = { stream, ac, voiced: 0, talking: false };
+    let mr, start, lastVoice, floor = 0.005;
+    const record = () => {
+      const r = new MediaRecorder(stream), chunks = [];
+      r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      r.onstop = () => { if (r.keep && chunks.length) segment(new Blob(chunks)); };
+      r.start(); mr = r; start = Date.now(); m.voiced = 0; m.talking = false;
+    };
+    m.cut = (keep) => { if (mr.state !== 'inactive') { mr.keep = keep; mr.stop(); } };
+    m.tick = setInterval(() => {
+      // pindah sesi/tab: matikan, supaya "kirim" tidak pernah terkirim ke obrolan yang tidak terlihat
+      if (document.hidden || pane.hidden || !box.offsetParent) return stopMic();
+      an.getFloatTimeDomainData(buf);
+      const rms = Math.sqrt(buf.reduce((a, v) => a + v * v, 0) / buf.length), now = Date.now();
+      if (rms > Math.max(0.015, floor * 3)) { m.voiced += 60; lastVoice = now; if (!m.talking && m.voiced > 200) { m.talking = true; micUI(); } }
+      else floor = floor * 0.95 + rms * 0.05;
+      const done = m.talking && (now - lastVoice > 1100 || now - start > 45000);
+      if (done || (!m.talking && now - start > 8000)) { m.cut(done); record(); micUI(); } // hening panjang dibuang
+    }, 60);
+    mic = m; record(); micUI();
+    try { m.lock = await navigator.wakeLock?.request('screen'); } catch {} // layar HP tidak tidur selama mendengar
+  }
+  const toggleMic = () => (mic ? stopMic() : startMic());
+  const sendNow = async () => { const v = ta.value; ta.value = ''; grow(); const sent = await submit(v); if (sent === false && !ta.value) { ta.value = v; grow(); } syncQuick(); };
   box.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-mic]')) return toggleMic();
     if (t.closest('[data-qnow]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['C-x', 'C-s'] }); toast('Dikirim sekarang'); return setTimeout(poll, 600); }
     if (t.closest('[data-qcancel]')) { await api(`/sessions/${id}/keys`, 'POST', { keys: ['Escape'] }); toast('Esc dikirim, antrean dibatalkan'); return setTimeout(poll, 600); }
     if (t.closest('[data-attach]')) return fileIn.click();
@@ -966,7 +1041,7 @@ function buildChat(id, pane, getStatus, send) {
     if (q.startsWith('/')) { ta.value = ''; grow(); syncQuick(); return submit(q); }
     await api(`/sessions/${id}/keys`, 'POST', { keys: [q] }); toast(q === 'Escape' ? 'Esc dikirim' : 'Terkirim');
   });
-  return { el: box, poll, focus: () => ta.focus(), dispose() { closed = true; clearTimeout(timer); } };
+  return { el: box, poll, focus: () => ta.focus(), dispose() { closed = true; clearTimeout(timer); stopMic(); } };
 }
 
 function termTab(id, title) {
@@ -1367,13 +1442,16 @@ function lookTab() {
         <div class="opts" role="group">${[[0, 'Mati'], [1, '1 jam'], [3, '3 jam'], [6, '6 jam'], [12, '12 jam'], [24, '24 jam']].map(([v, n]) => `<button class="opt" data-asleep="${v}" aria-pressed="${autoH === v}">${n}</button>`).join('')}</div>
         <div class="empty">Sesi yang sudah <b>siap</b> dan tidak dipakai selama itu dijeda sendiri agar RAM lega (sesi yang sedang bekerja atau menunggu jawaban tidak disentuh). Ketuk sesi yang dijeda di sidebar untuk melanjutkannya, percakapan tetap utuh.</div>
         <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
+        <h2>Bahasa suara <small class="dimtag">(tombol 🎤 di chat)</small></h2>
+        <div class="opts" role="group">${[['id', 'Indonesia'], ['en', 'English'], ['auto', 'Otomatis']].map(([v, n]) => `<button class="opt" data-pref="voiceLang" data-val="${v}" aria-pressed="${store.get('voiceLang', 'id') === v}">${n}</button>`).join('')}</div>
+        <div class="empty">Suara diubah jadi teks oleh Whisper di Mac Anda, tidak dikirim ke layanan lain. Ketuk 🎤 sekali: tiap Anda berhenti bicara, teksnya masuk ke kolom ketik. Setelah jeda, ucapkan <b>kirim</b> / <b>send</b> untuk mengirim atau <b>hapus</b> / <b>clear</b> untuk mengulang.</div>
         <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
     };
     box.addEventListener('click', (e) => {
       const as = e.target.closest('[data-asleep]');
       if (as) { api('/autosleep', 'POST', { hours: +as.dataset.asleep }).then((r) => r.json()).then((j) => { autoH = j.hours ?? autoH; draw(); toast(autoH ? `Jeda otomatis: ${autoH} jam menganggur` : 'Jeda otomatis dimatikan'); }); return; }
       const b = e.target.closest('[data-pref]'), r = e.target.closest('[data-reset]');
-      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
+      if (r) { for (const k of ['theme', 'text', 'sw', 'width', 'density', 'rail', 'panel', 'swipe', 'voiceLang']) localStorage.removeItem('nscc.' + k); applyPrefs(); draw(); return; }
       if (!b) return; store.set(b.dataset.pref, b.dataset.val); applyPrefs(); draw();
     });
     draw();
@@ -1399,7 +1477,7 @@ function settingsTab() {
       return `<div class="row2 acc${off ? ' off' : ''}"><span class="dot ${off ? '' : cool ? 'working' : 'idle'}" ${off ? 'style="background:var(--dim)"' : ''}></span><div class="grow"><div>${esc(a.name)} ${off ? '<span class="badge">nonaktif</span>' : a.active ? '<span class="badge idle">default</span>' : ''}</div>
         <small>${state}</small>
         ${L ? winRow('5 jam', L.fiveHour) + winRow('Mingguan', L.sevenDay) + `<small>data ${Math.max(1, Math.round((Date.now() - L.updatedAt) / 60000))} mnt lalu</small>` : '<small>Limit belum terbaca — muncul setelah akun ini dipakai sekali.</small>'}</div>
-        <div class="acts2">${off ? `<button class="primary" data-enable="${esc(a.name)}">Aktifkan</button>` : `${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button data-disable="${esc(a.name)}">Nonaktifkan</button>`}<button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div></div>`;
+        <div class="acts2">${off ? `<button class="primary" data-enable="${esc(a.name)}">Aktifkan</button>` : `${a.active ? '' : `<button data-def="${esc(a.name)}">Jadikan default</button>`}<button data-disable="${esc(a.name)}">Nonaktifkan</button>`}<button data-renacc="${esc(a.name)}">✎ Ubah nama</button><button data-relogin="${esc(a.name)}">↻ Perbarui token</button><button class="danger" data-delacc="${esc(a.name)}">Hapus</button></div></div>`;
     };
     function draw() {
       const f = data.fallback, kept = q;
@@ -1455,6 +1533,8 @@ function settingsTab() {
         const j = await r.json().catch(() => ({})); if (!r.ok) return toast(j.error || 'Gagal', true);
         data = j; draw(); return toast(on ? `“${name}” diaktifkan` : `“${name}” dinonaktifkan`);
       }
+      if (d.renacc) return renameSheet(d.renacc, (j) => { data = j; draw(); });
+      if (d.relogin) return reloginSheet(d.relogin, (j) => { data = j; draw(); });
       if (d.def) { const r = await api('/settings/accounts/default', 'POST', { name: d.def }); if (r.ok) { data = await r.json(); draw(); toast(`Default: ${d.def}`); } }
       else if (d.delacc) { if (await ask('Hapus akun?', `“${d.delacc}” dihapus dari daftar nscc. Login Claude CLI Anda tidak terpengaruh.`, 'Hapus')) { const r = await api('/settings/accounts/' + encodeURIComponent(d.delacc), 'DELETE'); data = await r.json(); draw(); } }
       else if (d.addacc) {
@@ -1470,6 +1550,46 @@ function settingsTab() {
   });
 }
 
+
+// ---------- akun: ubah nama & perbarui token ----------
+function renameSheet(name, done) {
+  sheet(`<h3>Ubah nama akun</h3><input id="arn" type="text" maxlength="40" autocapitalize="off" autocomplete="off" value="${esc(name)}"><div class="foot"><button data-r="0">Batal</button><button class="primary" data-r="1">Simpan</button></div>`, (sh) => {
+    const inp = $('#arn', sh); inp.focus(); inp.select();
+    const save = async () => {
+      const r = await api(`/settings/accounts/${encodeURIComponent(name)}/rename`, 'POST', { to: inp.value });
+      const j = await r.json().catch(() => ({})); if (!r.ok) return toast(j.error || 'Gagal', true);
+      closeSheet(); done(j); toast('Nama diubah ✓');
+    };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') save(); };
+    sh.onclick = (e) => { const r = e.target.dataset.r; if (r === '0') closeSheet(); else if (r === '1') save(); };
+  });
+}
+function reloginSheet(name, done) {
+  const url = `/settings/accounts/${encodeURIComponent(name)}/login`, head = `<h3>Perbarui token “${esc(name)}”</h3>`;
+  const cancel = () => { closeSheet(); api('/settings/login', 'DELETE').catch(() => {}); };
+  sheet(`${head}<div class="empty" id="arw">Menyiapkan tautan login…</div><div class="foot"><button data-r="0">Batal</button></div>`, async (sh) => {
+    sh.onclick = (e) => { if (e.target.dataset.r === '0') cancel(); };
+    const r = await api(url + '/start', 'POST', {});
+    const j = await r.json().catch(() => ({}));
+    if (!$('#arw', sh)) return api('/settings/login', 'DELETE'); // lembar sudah ditutup
+    if (!r.ok) { closeSheet(); return toast(j.error || 'Gagal memulai login', true); }
+    sh.innerHTML = `${head}<div class="empty">1. Buka tautan ini dan masuk dengan akun Claude <b>yang sama</b> (cek email di halaman itu).</div>
+      <a class="btnlink" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Buka halaman login ↗</a>
+      <div class="empty">2. Tempel kode yang muncul di sini.</div>
+      <input id="arc" type="text" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Kode dari halaman login">
+      <div class="foot"><button data-r="0">Batal</button><button class="primary" data-r="1">Simpan token baru</button></div>`;
+    sh.onclick = async (e) => {
+      if (e.target.dataset.r === '0') return cancel();
+      if (e.target.dataset.r !== '1') return;
+      const code = $('#arc', sh).value.trim(); if (!code) return toast('Tempel kodenya dulu', true);
+      e.target.disabled = true; e.target.textContent = 'Memproses…';
+      const res = await api(url + '/finish', 'POST', { code });
+      const out = await res.json().catch(() => ({})); closeSheet();
+      if (!res.ok) return toast(out.error || 'Gagal', true);
+      done(out); toast('Token diperbarui ✓');
+    };
+  });
+}
 
 // ---------- muat ulang & pembaruan (PWA tidak punya tombol reload) ----------
 async function hardReload() {
