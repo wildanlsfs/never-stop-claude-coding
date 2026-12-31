@@ -574,3 +574,4 @@ html[data-side=rail] .zzh{display:none}
 .btnlink{display:block;text-align:center;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--txt);text-decoration:none;font-weight:600}
 .row2.acc{flex-wrap:wrap}.row2.acc>.grow{min-width:220px}.row2.acc>.acts2{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;width:100%;justify-content:flex-end}
 .vstat{flex:none;font-size:12px;color:var(--dim);padding:4px max(14px,calc((100% - var(--col))/2 + 6px)) 0}
+.pathbar{display:flex;gap:8px}.pathbar input{flex:1;min-width:0;box-sizing:border-box}

@@ -368,6 +368,8 @@ export function simplify(j: any): ChatMsg | null {
   } else if (Array.isArray(c)) {
     for (const p of c) {
       if (p.type === 'text' && p.text?.trim() && (j.type === 'user' ? userText(p.text) : !p.text.trimStart().startsWith('<'))) blocks.push({ t: 'text', text: j.type === 'user' ? userText(p.text)! : p.text });
+      // Kabar kemajuan yang terlihat di terminal disimpan sebagai blok thinking bertanda 'updates'.
+      else if (p.type === 'thinking' && j.thinkingDisplay === 'updates' && p.thinking?.trim()) blocks.push({ t: 'text', text: p.thinking.trim() });
       else if (p.type === 'tool_use') {
         const b: ChatBlock = { t: 'tool', name: p.name, summary: toolSummary(p.input) };
         if (p.name === 'Edit' && typeof p.input?.old_string === 'string') {

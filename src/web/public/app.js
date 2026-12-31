@@ -237,9 +237,14 @@ async function pickFolder(start) {
     const r = await api('/browse' + (p ? '?path=' + encodeURIComponent(p) : '')); const d = await r.json();
     if (!r.ok) return toast(d.error, true);
     sheet(`<h3>Pilih folder workspace</h3><div class="path">${esc(d.path)}</div>
+      <div class="pathbar"><input id="pth" type="text" placeholder="Ketik / tempel path, lalu Enter" autocapitalize="off" autocomplete="off" spellcheck="false"><button data-jump="1">Buka</button></div>
+      <div class="hero">${(d.shortcuts || []).map((c) => `<button data-go="${esc(c.path)}">${esc(c.name)}</button>`).join('')}</div>
       <div class="list">${d.parent ? '<div class="row" data-go="' + esc(d.parent) + '">⬆ ..</div>' : ''}${d.dirs.map((n) => `<div class="row" data-go="${esc(d.path.replace(/\/$/, '') + '/' + n)}">📁 <div class="grow t">${esc(n)}</div></div>`).join('') || '<div class="empty">Tidak ada subfolder.</div>'}</div>
       <div class="foot"><button data-c="1">Batal</button><button class="primary" data-pick="${esc(d.path)}">Pilih folder ini</button></div>`, (s) => {
+      const inp = $('#pth', s), jump = () => { if (inp.value.trim()) show(inp.value.trim()); };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') jump(); };
       s.onclick = async (e) => {
+        if (e.target.dataset.jump) return jump();
         const go = e.target.closest('[data-go]'); if (go) return show(go.dataset.go);
         if (e.target.dataset.c) return closeSheet();
         if (e.target.dataset.pick) {
