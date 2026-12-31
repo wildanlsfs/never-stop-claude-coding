@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
-import { listDir, mimeFor, resolveImage, resolveInside } from './files.js';
+import { expandPath, listDir, mimeFor, resolveImage, resolveInside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { cancelLogin, finishLogin, startLogin } from './login.js';
@@ -338,8 +338,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
 
   api.get('/workspaces', (_req, res) => res.json(state.workspaces));
   api.post('/workspaces', (req, res) => {
-    const p = String(req.body?.path ?? '');
-    if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) return res.status(400).json({ error: 'folder tidak ditemukan' });
+    const p = expandPath(String(req.body?.path ?? ''));
+    if (!path.isAbsolute(p) || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) return res.status(400).json({ error: 'folder tidak ditemukan' });
     const real = fs.realpathSync(p);
     if (!state.workspaces.some((w) => w.path === real)) {
       state.workspaces.push({ name: path.basename(real), path: real });
@@ -532,15 +532,26 @@ export async function startWebServer(opts: { port: number; host: string; publicU
   });
   // Folder picker for adding workspaces (directories only; the user already has shell access anyway).
   api.get('/browse', (req, res) => {
-    const want = String(req.query.path || os.homedir());
+    const want = expandPath(String(req.query.path || os.homedir()));
     try {
       const dir = fs.realpathSync(want);
       const dirs = fs
         .readdirSync(dir, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+        .filter((e) => !e.name.startsWith('.') && e.name !== 'node_modules')
+        .filter((e) => {
+          if (e.isDirectory()) return true;
+          if (!e.isSymbolicLink()) return false;
+          try {
+            return fs.statSync(path.join(dir, e.name)).isDirectory();
+          } catch {
+            return false; // pintasan putus
+          }
+        })
         .map((e) => e.name)
         .sort((a, b) => a.localeCompare(b));
-      res.json({ path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs });
+      const htdocs = ['/Applications/XAMPP/xamppfiles/htdocs', '/opt/lampp/htdocs'].find((d) => fs.existsSync(d));
+      const shortcuts = [{ name: 'Home', path: os.homedir() }, ...(htdocs ? [{ name: 'XAMPP htdocs', path: htdocs }] : [])];
+      res.json({ path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs, shortcuts });
     } catch (e: any) {
       res.status(400).json({ error: 'tidak bisa membuka folder' });
     }

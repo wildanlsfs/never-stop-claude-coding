@@ -1,3 +1,4 @@
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,6 +14,13 @@ export function mimeFor(file: string): string | undefined {
 }
 
 /** Resolve a requested path and ensure it is inside one of the roots (symlinks resolved). */
+/** Path yang diketik pengguna: buang tanda kutip / escape hasil seret dari Terminal, dan pahami "~". */
+export function expandPath(input: string, home = os.homedir()): string {
+  let p = input.trim().replace(/^(['"])(.*)\1$/, '$2').replace(/\\(.)/g, '$1');
+  if (p === '~' || p.startsWith('~/')) p = home + p.slice(1);
+  return p;
+}
+
 export function resolveInside(requested: string, roots: string[]): string | null {
   try {
     const real = fs.realpathSync(path.resolve(requested));
