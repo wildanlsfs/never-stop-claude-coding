@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { tinyFiles, tinyText } from '../src/web/voice.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,5 +34,18 @@ describe('akun: ubah nama & baca layar setup-token', () => {
     const t = 'sk-ant-oat01-' + 'Ab_-9'.repeat(19);
     expect(findToken(`Your OAuth token:\n\n${t}\n\nStore this token`)).toBe(t);
     expect(findToken('sk-ant-oat01-pendek')).toBeUndefined();
+  });
+});
+
+describe('TinyASR', () => {
+  it('menyambung kata, menghormati join, dan membuang elipsis penutup', () => {
+    const out = '[{"text":"Send"},{"text":"now","join":false}]\n[{"text":",","join":true},{"text":"please..."}]\n';
+    expect(tinyText(out)).toBe('Send now, please');
+    expect(tinyText('')).toBe('');
+  });
+
+  it('hanya dipakai bila semua berkas ada dan bahasanya didukung', () => {
+    expect(tinyFiles('id', '/tidak/ada')).toBeUndefined();
+    expect(tinyFiles('auto')).toBeUndefined();
   });
 });
