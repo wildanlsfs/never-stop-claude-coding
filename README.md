@@ -399,3 +399,13 @@ docs/             extended guides
 ## 📄 License
 
 [MIT](LICENSE)
+
+## Suara ke teks (opsional)
+
+Tombol 🎤 di mode chat mengubah suara jadi teks di Mac Anda sendiri. Butuh `ffmpeg` dan Rust (`cargo`), lalu:
+
+```bash
+sh scripts/install-tinyasr.sh
+```
+
+Ini memasang [TinyASR](https://github.com/dkaraush/tinyasr) (Indonesia dan Inggris). Untuk bahasa "Otomatis", atau bila TinyASR gagal, dipakai `whisper-cli` (whisper.cpp) dengan model ggml di `~/.cache/whisper-cpp-models/`.

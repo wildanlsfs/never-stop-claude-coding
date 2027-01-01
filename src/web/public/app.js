@@ -1449,7 +1449,7 @@ function lookTab() {
         <div class="hero" style="margin-top:18px"><button data-reset="1">↺ Kembalikan ke bawaan</button></div>
         <h2>Bahasa suara <small class="dimtag">(tombol 🎤 di chat)</small></h2>
         <div class="opts" role="group">${[['id', 'Indonesia'], ['en', 'English'], ['auto', 'Otomatis']].map(([v, n]) => `<button class="opt" data-pref="voiceLang" data-val="${v}" aria-pressed="${store.get('voiceLang', 'id') === v}">${n}</button>`).join('')}</div>
-        <div class="empty">Suara diubah jadi teks oleh Whisper di Mac Anda, tidak dikirim ke layanan lain. Ketuk 🎤 sekali: tiap Anda berhenti bicara, teksnya masuk ke kolom ketik. Setelah jeda, ucapkan <b>kirim</b> / <b>send</b> untuk mengirim atau <b>hapus</b> / <b>clear</b> untuk mengulang.</div>
+        <div class="empty">Suara diubah jadi teks di Mac Anda (TinyASR; Whisper untuk Otomatis), tidak dikirim ke layanan lain. Ketuk 🎤 sekali: tiap Anda berhenti bicara, teksnya masuk ke kolom ketik. Setelah jeda, ucapkan <b>kirim</b> / <b>send</b> untuk mengirim atau <b>hapus</b> / <b>clear</b> untuk mengulang.</div>
         <div class="empty">Pengaturan ini tersimpan per perangkat/browser, jadi HP dan laptop boleh berbeda.</div>`;
     };
     box.addEventListener('click', (e) => {
