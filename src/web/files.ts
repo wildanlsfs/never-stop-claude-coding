@@ -34,23 +34,23 @@ export function resolveInside(requested: string, roots: string[]): string | null
   return null;
 }
 
-const IMG_EXT = /\.(png|jpe?g|gif|webp)$/i;
+// Nama yang hampir pasti rahasia: tidak boleh dibuka dari luar workspace.
+const SECRET_NAME = /^id_(rsa|dsa|ecdsa|ed25519)|\.(pem|key|p12|pfx|ppk|keystore|jks|kdbx|mobileprovision|env)$|(credential|secret|service.?account).*\.(json|ya?ml|txt|csv|ini)$/i;
+
+export const hiddenName = (n: string) => (n.startsWith('.') && n !== '.nscc-uploads') || SECRET_NAME.test(n);
+
 /**
- * Gambar di luar workspace yang boleh dipratinjau dari chat (mis. screenshot di folder scratchpad Claude di /tmp).
- * Hanya berkas gambar, hanya di bawah folder home atau folder sementara, dan tidak lewat folder tersembunyi
- * (.ssh, .aws, .config, ...) kecuali .nscc-uploads.
+ * Berkas / folder di luar workspace yang boleh DIBACA karena disebut di chat. Hanya di bawah `bases`, tidak lewat
+ * nama tersembunyi (.ssh, .env, ...), berkas kunci/kredensial, atau ~/Library.
  */
-export function resolveImage(requested: string, homeDir: string, tmpDirs: string[]): string | null {
+export function resolveOutside(requested: string, bases: string[], home = os.homedir()): string | null {
   try {
-    if (!IMG_EXT.test(requested)) return null;
     const real = fs.realpathSync(path.resolve(requested));
-    if (!IMG_EXT.test(real) || !fs.statSync(real).isFile()) return null;
-    const bases = [homeDir, ...tmpDirs].map((b) => { try { return fs.realpathSync(b); } catch { return ''; } }).filter(Boolean);
-    const base = bases.find((b) => real.startsWith(b + path.sep));
+    const real_ = (b: string) => { try { return fs.realpathSync(b); } catch { return ''; } };
+    const base = bases.map(real_).find((b) => b && real.startsWith(b + path.sep));
     if (!base) return null;
-    const rel = real.slice(base.length + 1).split(path.sep);
-    if (rel.slice(0, -1).some((seg) => seg.startsWith('.') && seg !== '.nscc-uploads')) return null;
-    return real;
+    if (real.startsWith(path.join(real_(home), 'Library') + path.sep)) return null;
+    return real.slice(base.length + 1).split(path.sep).some(hiddenName) ? null : real;
   } catch {
     return null;
   }
