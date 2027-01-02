@@ -614,8 +614,27 @@ function applyMods(d) {
 function mdInline(t) {
   return esc(t).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    // satu kali jalan: [teks](url), [teks](path berkas), atau URL polos
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]\n]+)\]\(([^)\n:]+(?::\d+)?)\)|(^|[\s(>])(https?:\/\/[^\s<]+)/g, (m, label, url, flabel, file, pre, bare) => {
+      if (url) return extLink(url, label);
+      if (file) return `<code data-ref="${file}">${flabel}</code>`;
+      const [u, rest] = splitUrl(bare);
+      return pre + extLink(u, u) + rest;
+    });
+}
+const extLink = (url, label) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`;
+// Titik, koma, kurung tutup, atau kutip di ujung kalimat bukan bagian dari alamat.
+function splitUrl(raw) {
+  let u = raw;
+  for (;;) {
+    const ent = u.match(/&(quot|#39|lt|gt);.*$/);
+    if (ent) { u = u.slice(0, ent.index); continue; }
+    const c = u.slice(-1);
+    if (/[.,;:!?'"*_~]/.test(c) && !u.endsWith('&amp;')) { u = u.slice(0, -1); continue; }
+    const open = { ')': '(', ']': '[', '}': '{' }[c];
+    if (open && u.split(c).length > u.split(open).length) { u = u.slice(0, -1); continue; }
+    return [u, raw.slice(u.length)];
+  }
 }
 const TBL_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const tblCells = (l) => { let t = l.trim(); if (t.startsWith('|')) t = t.slice(1); if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1); return t.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|')); };
@@ -740,18 +759,20 @@ function buildChat(id, pane, getStatus, send) {
   // Path berkas di balasan Claude jadi tautan ke pratinjau panel kanan (hanya yang benar-benar ada di workspace).
   const refCache = new Map();
   const PATH_RE = /(?:~\/|\.{1,2}\/|\/)?[\w@+-][\w.@+-]*(?:\/[\w.@+-]+)+\/?|\b[\w@+-][\w.@+-]*\.(?:pdf|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|png|jpe?g|gif|webp|svg|md|txt|json|html?|css|js|mjs|ts|tsx|jsx|py|php|dart|sh|ya?ml|csv|sql|env)\b/g;
-  const looksPath = (t) => t.length < 300 && (t.includes('/') || /\.[A-Za-z0-9]{1,5}$/.test(t)) && !/^(https?:)?\/\//.test(t) && /^[~\/.\w@+-][\w.@+\/~-]*$/.test(t);
+  const looksPath = (t) => t.length < 300 && (t.includes('/') || /\.[A-Za-z0-9]{1,5}$/.test(t)) && !/^(https?:)?\/\//.test(t) && (/^[~\/.\w@+-][\w.@+\/~()\[\]-]*$/.test(t) || /^~?\/[^\n<>|*?"]+\.[A-Za-z0-9]{1,5}$/.test(t));
+  // "berkas.ts:12" atau titik di akhir kalimat tidak ikut jadi nama berkas
+  const cleanRef = (t) => t.replace(/(:\d+){1,2}$/, '').replace(/[.]+$/, '');
   async function linkify(el) {
     const cwd = state.live.find((x) => x.id === id)?.cwd; if (!cwd) return;
     const slots = [];
     el.querySelectorAll('.bubble.assistant').forEach((b) => {
-      b.querySelectorAll('code').forEach((c) => { if (!c.closest('pre, a') && looksPath(c.textContent.trim())) slots.push({ node: c, text: c.textContent.trim() }); });
+      b.querySelectorAll('code').forEach((c) => { const t = cleanRef((c.dataset.ref || c.textContent).trim()); if (!c.closest('pre, a') && looksPath(t)) slots.push({ node: c, text: t }); });
       const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('pre, a, code, .fref') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
       for (let n; (n = w.nextNode());) { PATH_RE.lastIndex = 0; if (PATH_RE.test(n.nodeValue)) slots.push({ node: n }); }
     });
     if (!slots.length) return;
     const want = new Set();
-    for (const s of slots) { if (s.text) want.add(s.text); else for (const m of s.node.nodeValue.matchAll(PATH_RE)) want.add(m[0]); }
+    for (const s of slots) { if (s.text) want.add(s.text); else for (const m of s.node.nodeValue.matchAll(PATH_RE)) want.add(cleanRef(m[0])); }
     const need = [...want].filter((p) => !refCache.has(cwd + '\n' + p));
     if (need.length) { try { const r = await json('/resolve', 'POST', { cwd, paths: need }); for (const p of need) refCache.set(cwd + '\n' + p, r[p] || null); } catch { return; } }
     const info = (p) => refCache.get(cwd + '\n' + p);
@@ -771,8 +792,8 @@ function buildChat(id, pane, getStatus, send) {
       if (s.text) { const r = info(s.text); if (r) { addThumb(s.node, r); s.node.replaceWith(mk(s.node.textContent, r, 'code')); } continue; }
       const val = s.node.nodeValue, frag = document.createDocumentFragment(); let last = 0, hit = false;
       for (const m of val.matchAll(PATH_RE)) {
-        const r = info(m[0]); if (!r) continue;
-        hit = true; addThumb(s.node.parentElement, r); frag.append(val.slice(last, m.index), mk(m[0], r, 'span')); last = m.index + m[0].length;
+        const name = cleanRef(m[0]), r = info(name); if (!r) continue;
+        hit = true; addThumb(s.node.parentElement, r); frag.append(val.slice(last, m.index), mk(name, r, 'span')); last = m.index + name.length;
       }
       if (hit) { frag.append(val.slice(last)); s.node.replaceWith(frag); }
     }
@@ -1294,19 +1315,43 @@ function pdfTab(p, name) {
     return () => { io?.disconnect(); doc?.destroy(); };
   });
 }
+const HTML_RE = /\.html?$/i;
+// HTML: dua tampilan, hasil (iframe ber-sandbox) dan kode. Mengembalikan pemuat ulang hasil.
+function htmlViews(pane, p, code) {
+  if (!HTML_RE.test(p)) return () => {};
+  const tabs = document.createElement('div'); tabs.className = 'seg';
+  tabs.innerHTML = '<button data-v="view" aria-pressed="true">Tampilan</button><button data-v="code" aria-pressed="false">Kode</button>';
+  $('.bar [data-s]', pane).before(tabs);
+  const frame = document.createElement('iframe'); frame.className = 'htmlview'; frame.title = 'Tampilan HTML';
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals');
+  pane.append(frame);
+  const load = async () => {
+    try { frame.src = (await json('/preview', 'POST', { path: p })).url; } catch { toast('Tampilan HTML gagal dimuat', true); }
+  };
+  const show = (v) => {
+    frame.hidden = v !== 'view'; code.hidden = v === 'view';
+    tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v));
+  };
+  tabs.addEventListener('click', (e) => { const v = e.target.dataset.v; if (!v) return; if (v === 'view' && frame.hidden) load(); show(v); });
+  show('view'); load();
+  return load;
+}
+const readOnlyBar = (btn) => { btn.textContent = 'Hanya baca'; btn.disabled = true; btn.title = 'Di luar folder proyek'; };
 function textareaEditor(p, name) {
   openTab('f:' + p, name, (pane, entry) => {
     pane.innerHTML = `<div class="bar"><div class="grow">${esc(p)}</div><button class="primary" data-s="1" disabled>Simpan</button></div><textarea class="plain" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" disabled></textarea>`;
     const ta = $('textarea', pane), btn = $('[data-s]', pane); let saved = '';
+    const reload = htmlViews(pane, p, ta);
     api('/file?path=' + encodeURIComponent(p)).then(async (r) => {
       if (!r.ok) { ta.value = (await r.json()).error || 'gagal'; return; }
       saved = await r.text(); ta.value = saved; ta.disabled = false;
+      if (r.headers.get('x-nscc-readonly')) { ta.readOnly = true; readOnlyBar(btn); }
     });
     ta.addEventListener('input', () => { const d = ta.value !== saved; entry.dirty = d; btn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
     ta.addEventListener('keydown', (e) => { if (e.key === 'Tab') { e.preventDefault(); const i = ta.selectionStart; ta.setRangeText('  ', i, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } });
     btn.onclick = async () => {
       const r = await api('/file', 'PUT', { path: p, content: ta.value }); if (!r.ok) return toast('Gagal menyimpan', true);
-      saved = ta.value; entry.dirty = false; btn.disabled = true; entry.setTitle(name); toast('Tersimpan ✓');
+      saved = ta.value; entry.dirty = false; btn.disabled = true; entry.setTitle(name); toast('Tersimpan ✓'); reload();
     };
   });
 }
@@ -1314,11 +1359,12 @@ function editorTab(p, name) {
   if (coarse) return textareaEditor(p, name); // Monaco tidak mendukung layar sentuh
   openTab('f:' + p, name, (pane, entry) => {
     pane.innerHTML = `<div class="bar"><div class="grow">${esc(p)}</div><button class="primary" data-s="1" disabled>Simpan</button></div><div class="editor"><div class="msg">Memuat…</div></div>`;
-    const host = $('.editor', pane), saveBtn = $('[data-s]', pane); let editor, saved = '';
+    const host = $('.editor', pane), saveBtn = $('[data-s]', pane); let editor, saved = '', readOnly = false;
+    const reload = htmlViews(pane, p, host);
     const save = async () => {
-      if (!editor) return; const content = editor.getValue();
+      if (!editor || readOnly) return; const content = editor.getValue();
       const r = await api('/file', 'PUT', { path: p, content }); if (!r.ok) return toast('Gagal menyimpan', true);
-      saved = content; entry.dirty = false; entry.setTitle(name); saveBtn.disabled = true; toast('Tersimpan ✓');
+      saved = content; entry.dirty = false; entry.setTitle(name); saveBtn.disabled = true; toast('Tersimpan ✓'); reload();
     };
     saveBtn.onclick = save;
     require.config({ paths: { vs: '/vendor/monaco/vs' } });
@@ -1326,7 +1372,8 @@ function editorTab(p, name) {
       const r = await api('/file?path=' + encodeURIComponent(p));
       if (!r.ok) { const er = (await r.json().catch(() => ({}))).error || 'gagal'; if (r.status === 413) { closeTab('f:' + p); return downloadTab(p, name, er); } host.innerHTML = `<div class="msg">${esc(er)}</div>`; return; }
       saved = await r.text(); host.innerHTML = '';
-      editor = monaco.editor.create(host, { value: saved, theme: isLightTheme() ? 'vs' : 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
+      readOnly = !!r.headers.get('x-nscc-readonly'); if (readOnly) readOnlyBar(saveBtn);
+      editor = monaco.editor.create(host, { readOnly, value: saved, theme: isLightTheme() ? 'vs' : 'vs-dark', automaticLayout: true, fontSize: coarse ? 13 : 14, minimap: { enabled: false }, wordWrap: innerWidth < 760 ? 'on' : 'off', scrollBeyondLastLine: false, padding: { top: 8 } });
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, save);
       editor.onDidChangeModelContent(() => { const d = editor.getValue() !== saved; entry.dirty = d; saveBtn.disabled = !d; entry.setTitle((d ? '● ' : '') + name); });
     });

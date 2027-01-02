@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { previewStore } from './preview.js';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import * as pty from 'node-pty';
@@ -12,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { Pairings, deviceNameFromUA } from './pairing.js';
 import { AccountManager } from '../accounts/manager.js';
 import { ConfigManager, PROVIDER_PRESETS, normalizeOpenAIBaseUrl } from '../config/manager.js';
-import { expandPath, listDir, mimeFor, resolveImage, resolveInside } from './files.js';
+import { expandPath, hiddenName, listDir, mimeFor, resolveInside, resolveOutside } from './files.js';
 import { attachArgs, capture, createSession, exitCopyMode, killSession, listHistory, listLive, resumableId, readChat, saveUpload, sendKeys, chooseOption, sendText, sessionExists, transcriptPath, historyFile } from './sessions.js';
 import { accountUsage, usageOf } from './usage.js';
 import { cancelLogin, finishLogin, startLogin } from './login.js';
@@ -196,6 +197,17 @@ export async function startWebServer(opts: { port: number; host: string; publicU
 
   const guard = (req: Request, res: Response, next: NextFunction) =>
     authed(req.headers.cookie, req) ? next() : res.status(401).json({ error: 'unauthorized' });
+  const previews = previewStore();
+  // Tanpa cookie: iframe ber-sandbox punya origin kosong, jadi aksesnya lewat token acak berumur pendek.
+  app.get('/preview/:token/*', (req, res) => {
+    const f = previews.resolve(req.params.token, (req.params as Record<string, string>)['0']);
+    if (!f) return res.status(404).type('text/plain').send('Pratinjau kedaluwarsa atau berkas tidak ada. Muat ulang.');
+    res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-modals');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (/\.(woff2?|ttf|otf)$/i.test(f)) res.setHeader('Access-Control-Allow-Origin', '*');
+    res.sendFile(f, { dotfiles: 'allow' }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
+  });
   const api = express.Router();
   api.use(guard);
 
@@ -586,7 +598,7 @@ export async function startWebServer(opts: { port: number; host: string; publicU
 
   // Which of these path-looking strings from a chat message really exist inside a workspace? (~ and relative paths allowed)
   const TMP_DIRS = ['/tmp', '/private/tmp', os.tmpdir(), '/private/var/folders'];
-  const imageOutside = (p: string) => resolveImage(p, os.homedir(), TMP_DIRS);
+  const outside = (p: string) => resolveOutside(p, [os.homedir(), ...TMP_DIRS, '/Applications/XAMPP/xamppfiles/htdocs']);
   api.post('/resolve', (req, res) => {
     const cwd = String(req.body?.cwd ?? '');
     const list: unknown[] = Array.isArray(req.body?.paths) ? req.body.paths.slice(0, 60) : [];
@@ -596,8 +608,8 @@ export async function startWebServer(opts: { port: number; host: string; publicU
       const full = p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : path.resolve(cwd, p);
       const abs = resolveInside(full, roots());
       try {
-        const img = abs ? null : imageOutside(full);
-        out[p] = abs ? { abs, dir: fs.statSync(abs).isDirectory(), img: /\.(png|jpe?g|gif|webp)$/i.test(abs) } : img ? { abs: img, dir: false, img: true } : null;
+        const found = abs ?? outside(full);
+        out[p] = found ? { abs: found, dir: fs.statSync(found).isDirectory(), img: /\.(png|jpe?g|gif|webp)$/i.test(found) } : null;
       } catch {
         out[p] = null;
       }
@@ -605,10 +617,12 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.json(out);
   });
   api.get('/tree', (req, res) => {
-    const dir = resolveInside(String(req.query.path ?? ''), roots());
+    const asked = String(req.query.path ?? '');
+    const inside = resolveInside(asked, roots());
+    const dir = inside ?? outside(asked);
     if (!dir) return res.status(403).json({ error: 'di luar workspace' });
     try {
-      res.json(listDir(dir));
+      res.json(inside ? listDir(dir) : listDir(dir).filter((e) => !hiddenName(e.name)));
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -641,10 +655,23 @@ export async function startWebServer(opts: { port: number; host: string; publicU
     res.setHeader('Content-Length', size);
     return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
   };
+  api.post('/preview', (req, res) => {
+    const asked = String(req.body?.path ?? '');
+    const f = resolveInside(asked, roots()) || outside(asked);
+    if (!f || !/\.html?$/i.test(f)) return res.status(403).json({ error: 'tidak bisa dipratinjau' });
+    // Dasar = workspace yang memuat berkas, agar "../aset" tetap jalan; di luar itu, folder berkasnya saja.
+    const root = roots().map((r) => { try { return fs.realpathSync(r); } catch { return ''; } })
+      .find((r) => r && f.startsWith(r + path.sep)) ?? path.dirname(f);
+    res.json({ url: previews.add(root, f) });
+  });
   api.get('/file', (req, res) => {
     const reqPath = String(req.query.path ?? '');
-    const f = resolveInside(reqPath, roots()) || imageOutside(reqPath);
+    const inside = resolveInside(reqPath, roots());
+    const f = inside || outside(reqPath);
     if (!f || !fs.statSync(f).isFile()) return res.status(403).json({ error: 'di luar workspace' });
+    if (!inside) res.setHeader('X-Nscc-Readonly', '1');
+    // SVG bisa membawa skrip: jangan biarkan berjalan di origin nscc.
+    if (/\.svg$/i.test(f)) res.setHeader('Content-Security-Policy', 'sandbox');
     // ?download=1: berkas apa pun (apk, zip, dll.), tanpa batas ukuran, selalu sebagai unduhan
     if (req.query.download) return sendFile(req, res, f, 'application/octet-stream', true);
     const mime = mimeFor(f);
